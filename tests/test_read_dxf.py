@@ -25,6 +25,3 @@ def test_missing_units_are_not_guessed(make):
     d = read_dxf(make(insunits=0))
     assert d.units_per_metre is None and any(n.code == "units_missing" for n in d.notes)
 
-def test_dwg_rejected(tmp_path):
-    with pytest.raises(ValueError, match="Export to DXF"):
-        read_dxf(tmp_path / "a.dwg")

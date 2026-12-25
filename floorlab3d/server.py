@@ -99,10 +99,8 @@ def pdf_job(job_id):
 @app.post("/api/jobs")
 async def create_job(file: UploadFile, page: int = Form(0)):
     suffix = Path(file.filename or "").suffix.lower()
-    if suffix == ".dwg":
-        raise HTTPException(400, "DWG is not supported. Export to DXF from your CAD program.")
-    if suffix not in (".dxf", ".pdf"):
-        raise HTTPException(400, "Upload a DXF or PDF file.")
+    if suffix not in (".dxf", ".dwg", ".pdf"):
+        raise HTTPException(400, "Upload a DXF, DWG or PDF file.")
     data = await file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise HTTPException(400, "The file is larger than 50 MB.")

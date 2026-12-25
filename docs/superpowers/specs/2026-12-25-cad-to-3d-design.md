@@ -37,7 +37,7 @@ Turn a CAD floor plan (DXF, or a PDF exported from CAD) into a 3D model that mat
 
 **No AI is used to work out the geometry (my call).** Reading and building are rule-based, so the same file gives the same model.
 
-1. **Upload** a DXF or PDF file. **(my call)** DWG is not read directly: export it to DXF from your CAD program.
+1. **Upload** a DXF or PDF file. **Decided:** DWG is accepted too, converted to DXF by LibreDWG or the ODA File Converter, installed separately. The result is marked as converted.
 2. **Confirm units and layers.** The app reads the drawing's units and guesses which layers hold walls, doors and windows. You confirm or correct the guess. If units are missing, you must choose them.
    - **PDF differs:** it has no real-world units, usually no blocks, and layers only sometimes. The scale comes from its dimension labels (see below). Without layers, you select walls, doors and windows by line style (weight and colour) or by area. A scanned PDF is detected and refused with an explanation.
    - **PDF dimensions:** text stored in the PDF is read directly. Where the numbers are drawn as line shapes, OCR (Tesseract, run locally) reads them. OCR is a small trained model, the one exception to "no AI". Each value is shown on the drawing beside its dimension line and can be clicked and corrected. The scale is worked out from all readings together, and any that disagree are highlighted. If none can be read, you pick two points and type the length.

@@ -1,9 +1,11 @@
 """DXF -> Drawing."""
 import itertools
 import math
+import tempfile
 from pathlib import Path
 import ezdxf
 from ezdxf import path as ezpath
+from .dwg import read_dwg
 from .lengths import parse_length
 from .model import Arc, Block, Dimension, Drawing, Label, Note, Segment
 
@@ -12,14 +14,19 @@ UNITS = {1: 1 / 0.0254, 2: 1 / 0.3048, 4: 1000.0, 5: 100.0, 6: 1.0, 14: 10.0}
 
 def read_dxf(path, units_per_metre: float | None = None) -> Drawing:
     path = Path(path)
+    converted = None
     if path.suffix.lower() == ".dwg":
-        raise ValueError("DWG is not supported. Export to DXF from your CAD program.")
-    try:
-        doc = ezdxf.readfile(path)
-    except (IOError, ezdxf.DXFError) as e:
-        raise ValueError(f"This is not a readable DXF file ({e}).") from None
+        with tempfile.TemporaryDirectory(prefix="floorlab3d-dwg-") as work:
+            doc, converted = read_dwg(path.resolve(), Path(work))
+    else:
+        try:
+            doc = ezdxf.readfile(path)
+        except (IOError, ezdxf.DXFError) as e:
+            raise ValueError(f"This is not a readable DXF file ({e}).") from None
     upm = units_per_metre or UNITS.get(doc.header.get("$INSUNITS", 0))
     d = Drawing(units_per_metre=upm)
+    if converted:
+        d.notes.append(Note("dwg_converted", converted))
     if not upm:
         d.notes.append(Note("units_missing", "The file does not say what its units are. Choose them."))
     k = 1.0 / (upm or 1.0)
@@ -33,6 +40,8 @@ def read_dxf(path, units_per_metre: float | None = None) -> Drawing:
         return f"{prefix}{next(ids)}"
 
     def add(e, layer_in, found, depth):
+        if not e.dxf.is_supported("layer"):
+            return                       # section planes and other non-drawing objects
         layer = e.dxf.layer
         if layer == "0" and layer_in:
             layer = layer_in
@@ -94,7 +103,14 @@ def read_dxf(path, units_per_metre: float | None = None) -> Drawing:
         d.dimensions.append(Dimension(nid("d"), value, raw, pt(a), pt(b),
                                       pt(e.dxf.get("text_midpoint", a)), "dxf"))
 
+    unreadable = []
     for e in doc.modelspace():
-        add(e, None, [], 0)
+        try:
+            add(e, None, [], 0)
+        except Exception:          # one damaged object must not stop the rest, or pass unnoticed
+            unreadable.append(e.dxftype())
+    if unreadable:
+        d.notes.append(Note("unreadable_objects", f"{len(unreadable)} object(s) in the file could not be read "
+                                                  f"({', '.join(sorted(set(unreadable)))}). Check for gaps."))
     d.groups = sorted(groups)
     return d
