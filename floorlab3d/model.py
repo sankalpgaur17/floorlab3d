@@ -29,6 +29,7 @@ class Block:
 @dataclass
 class Label:
     id: str; text: str; pos: Point; group: str
+    size: float = 0.0; angle: float = 0.0     # filled in by the PDF reader
 
 @dataclass
 class Dimension:
