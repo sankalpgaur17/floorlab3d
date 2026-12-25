@@ -1,0 +1,18 @@
+[project]
+name = "floorlab3d"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = ["ezdxf", "shapely", "pdfplumber", "pypdfium2", "pytesseract", "pillow", "fastapi", "uvicorn", "python-multipart"]
+
+[project.optional-dependencies]
+dev = ["pytest", "reportlab", "fonttools", "httpx"]
+
+[tool.setuptools]
+packages = ["floorlab3d"]
+
+[tool.setuptools.package-data]
+floorlab3d = ["static/**/*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = [".", "tests"]

@@ -1,0 +1,100 @@
+"""DXF -> Drawing."""
+import itertools
+import math
+from pathlib import Path
+import ezdxf
+from ezdxf import path as ezpath
+from .lengths import parse_length
+from .model import Arc, Block, Dimension, Drawing, Label, Note, Segment
+
+# $INSUNITS code -> drawing units per metre
+UNITS = {1: 1 / 0.0254, 2: 1 / 0.3048, 4: 1000.0, 5: 100.0, 6: 1.0, 14: 10.0}
+
+def read_dxf(path, units_per_metre: float | None = None) -> Drawing:
+    path = Path(path)
+    if path.suffix.lower() == ".dwg":
+        raise ValueError("DWG is not supported. Export to DXF from your CAD program.")
+    try:
+        doc = ezdxf.readfile(path)
+    except (IOError, ezdxf.DXFError) as e:
+        raise ValueError(f"This is not a readable DXF file ({e}).") from None
+    upm = units_per_metre or UNITS.get(doc.header.get("$INSUNITS", 0))
+    d = Drawing(units_per_metre=upm)
+    if not upm:
+        d.notes.append(Note("units_missing", "The file does not say what its units are. Choose them."))
+    k = 1.0 / (upm or 1.0)
+    ids = itertools.count()
+    groups: set[str] = set()
+
+    def pt(v):
+        return (v[0] * k, v[1] * k)
+
+    def nid(prefix):
+        return f"{prefix}{next(ids)}"
+
+    def add(e, layer_in, found, depth):
+        layer = e.dxf.layer
+        if layer == "0" and layer_in:
+            layer = layer_in
+        kind = e.dxftype()
+        if kind == "DIMENSION":
+            add_dimension(e)
+            return
+        groups.add(layer)
+        if kind == "LINE":
+            a, b = pt(e.dxf.start), pt(e.dxf.end)
+            d.segments.append(Segment(nid("s"), a, b, layer))
+            found.extend([a, b])
+        elif kind == "ARC":
+            c = e.ocs().to_wcs(e.dxf.center)
+            start, end = e.dxf.start_angle, e.dxf.end_angle
+            if e.dxf.extrusion.z < 0:   # mirrored arc
+                start, end = 180 - end, 180 - start
+            arc = Arc(nid("a"), pt(c), e.dxf.radius * k, start % 360, end % 360, layer)
+            d.arcs.append(arc)
+            found.extend(arc.point(arc.start_deg + arc.sweep * i / 8) for i in range(9))
+        elif kind in ("LWPOLYLINE", "POLYLINE"):
+            for child in e.virtual_entities():
+                add(child, layer, found, depth)
+        elif kind == "INSERT" and depth < 8:
+            inner: list = []
+            for child in e.virtual_entities():
+                add(child, layer, inner, depth + 1)
+            if inner:
+                xs, ys = zip(*inner)
+                d.blocks.append(Block(nid("b"), e.dxf.name, pt(e.dxf.insert), e.dxf.rotation,
+                                      (min(xs), min(ys), max(xs), max(ys)), layer, inner))
+                found.extend(inner)
+        elif kind in ("TEXT", "MTEXT"):
+            text = (e.plain_text() if hasattr(e, "plain_text") else e.dxf.text).strip()
+            if text:
+                d.labels.append(Label(nid("t"), text, pt(e.dxf.insert), layer))
+        elif kind in ("CIRCLE", "ELLIPSE", "SPLINE"):
+            pts = [pt(v) for v in ezpath.make_path(e).flattening(0.002 / k)]
+            for a, b in zip(pts, pts[1:]):
+                d.segments.append(Segment(nid("s"), a, b, layer))
+            found.extend(pts)
+
+    def add_dimension(e):
+        if e.dimtype not in (0, 1):   # linear and aligned only
+            return
+        a, b = e.dxf.defpoint2, e.dxf.defpoint3
+        if e.dimtype == 0:            # measured along the dimension's angle
+            ang = math.radians(e.dxf.get("angle", 0))
+            ux, uy = math.cos(ang), math.sin(ang)
+            run = (b[0] - a[0]) * ux + (b[1] - a[1]) * uy
+            b = (a[0] + run * ux, a[1] + run * uy)
+        raw = e.dxf.get("text", "")
+        if raw in ("", "<>"):
+            value = math.dist(pt(a), pt(b))
+            raw = f"{math.dist((a[0], a[1]), (b[0], b[1])):.0f}"
+        else:
+            unit = {1000.0: "mm", 100.0: "cm", 1.0: "m"}.get(upm, "mm")
+            value = parse_length(raw.replace("<>", ""), unit)
+        d.dimensions.append(Dimension(nid("d"), value, raw, pt(a), pt(b),
+                                      pt(e.dxf.get("text_midpoint", a)), "dxf"))
+
+    for e in doc.modelspace():
+        add(e, None, [], 0)
+    d.groups = sorted(groups)
+    return d
