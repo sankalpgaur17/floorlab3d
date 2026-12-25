@@ -1,7 +1,7 @@
 import math
 import pytest
 from fastapi.testclient import TestClient
-from floorlab3d.dims import detect_unit, find_dimensions, parse_length
+from floorlab3d.dims import detect_unit, find_dimensions, ocr_missing, parse_length
 from floorlab3d.read_pdf import read_pdf
 from floorlab3d.scale import solve_scale
 from floorlab3d.server import app
@@ -86,4 +86,24 @@ def test_no_dimensions_requires_calibration(client, pdf):
     from fixtures import ORIGIN
     client.post(f"/api/jobs/{job['job_id']}/calibrate",
                 json={"p1": ORIGIN, "p2": [ORIGIN[0] + 9 * PPM, ORIGIN[1]], "length_m": 9})
+    assert len(build(client, job).json()["building"]["walls"]) == 7
+
+def ocr_values(path):
+    d = read_pdf(path)
+    return sorted(x.value for x in ocr_missing(path, 0, d, find_dimensions(d, "mm"), "mm"))
+
+def test_ocr_reads_path_digits(pdf):
+    assert ocr_values(pdf(text_as_paths=True)) == pytest.approx([3.0, 4.0, 4.0, 4.5, 4.5, 5.0, 7.0, 9.0])
+
+def test_ocr_leaves_text_dimensions_alone(pdf):
+    assert ocr_values(pdf()) == []
+
+def test_missing_tesseract_is_a_note_not_a_crash(monkeypatch, client, pdf):
+    monkeypatch.setattr("pytesseract.pytesseract.tesseract_cmd", "/nonexistent")
+    job = upload(client, pdf(text_as_paths=True))
+    assert job["scale"] is None and any(n["code"] == "ocr_missing" for n in job["notes"])
+
+def test_end_to_end_outlined_numbers(client, pdf):
+    job = upload(client, pdf(text_as_paths=True))
+    assert {d["source"] for d in job["dimensions"]} == {"ocr"} and job["flagged"] == []
     assert len(build(client, job).json()["building"]["walls"]) == 7

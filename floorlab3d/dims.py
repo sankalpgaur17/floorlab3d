@@ -1,6 +1,7 @@
 """Dimension lines on a PDF and the numbers written on them."""
 import math
 import re
+import shlex
 from .lengths import parse_length
 from .model import Dimension, Drawing
 
@@ -80,3 +81,52 @@ def find_dimensions(drawing: Drawing, unit: str | None = None) -> list[Dimension
     unit = unit or detect_unit([l.text for l, _ in found])
     return [Dimension(f"d{n}", parse_length(l.text, unit), l.text, a, b, l.pos, "pdf-text")
             for n, (l, (a, b)) in enumerate(found)]
+
+DPI = 300
+OCR_CONFIG = "--psm 7 -c " + shlex.quote("tessedit_char_whitelist=0123456789.'\"-")
+
+def ocr_missing(pdf_path, page: int, drawing: Drawing, dims: list[Dimension], unit: str) -> list[Dimension]:
+    """Read numbers drawn as shapes above dimension lines that have no text."""
+    have = {(d.p1, d.p2) for d in dims}
+    spans = [s for s in dimension_spans(drawing) if s not in have]
+    if not spans:
+        return []
+    import pypdfium2 as pdfium
+    import pytesseract
+    pdf = pdfium.PdfDocument(pdf_path)
+    try:
+        image = pdf[page].render(scale=DPI / 72, grayscale=True).to_pil()
+    finally:
+        pdf.close()
+    k = DPI / 72
+    found = []
+    for a, b in spans:
+        length = math.dist(a, b)
+        if length < 15:
+            continue
+        u = ((b[0] - a[0]) / length, (b[1] - a[1]) / length)
+        if u[0] < -0.01 or (abs(u[0]) <= 0.01 and u[1] < 0):     # read left to right, or upwards
+            u = (-u[0], -u[1])
+        up = (-u[1], u[0])
+        mid = ((a[0] + b[0]) / 2, (a[1] + b[1]) / 2)
+        half = min(length * 0.4, 45)
+        # the box just above the line, mapped so that it comes out upright
+        def pixel(along, above):
+            x = mid[0] + u[0] * along + up[0] * above
+            y = mid[1] + u[1] * along + up[1] * above
+            return (x * k, image.height - y * k)
+        quad = [pixel(-half, 16), pixel(-half, 1), pixel(half, 1), pixel(half, 16)]
+        size = (round(2 * half * k), round(15 * k))
+        crop = image.transform(size, 3, [c for p in quad for c in p], resample=2, fillcolor=255)  # 3 = QUAD
+        if crop.getextrema()[0] > 128:
+            continue                                            # nothing written there
+        padded = crop.crop((-20, -20, size[0] + 20, size[1] + 20)).point(lambda v: 255 if v > 160 else 0)
+        padded.paste(255, (0, 0, padded.width, 20))
+        padded.paste(255, (0, padded.height - 20, padded.width, padded.height))
+        padded.paste(255, (0, 0, 20, padded.height))
+        padded.paste(255, (padded.width - 20, 0, padded.width, padded.height))
+        text = pytesseract.image_to_string(padded, config=OCR_CONFIG).strip().strip(".-")
+        if re.search(r"\d", text):
+            position = (mid[0] + up[0] * 7, mid[1] + up[1] * 7)
+            found.append(Dimension(f"o{len(found)}", parse_length(text, unit), text, a, b, position, "ocr"))
+    return found

@@ -3,18 +3,18 @@ import math
 import tempfile
 import uuid
 from collections import OrderedDict
-from dataclasses import asdict
+from dataclasses import asdict, replace
 from pathlib import Path
 from typing import Literal
 from fastapi import FastAPI, Form, HTTPException, UploadFile
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from .build import build
-from .dims import detect_unit, find_dimensions
+from .dims import detect_unit, find_dimensions, ocr_missing
 from .geometry3d import wall_boxes
 from .guess import guess_layers, guess_styles
 from .lengths import parse_length
-from .model import Heights, LayerMap
+from .model import Heights, LayerMap, Note
 from .read_dxf import read_dxf
 from .read_pdf import read_pdf
 from .report import make_report
@@ -64,8 +64,21 @@ def load(job, units_per_metre=None):
         return read_dxf(job["path"], units_per_metre)
     drawing = read_pdf(job["path"], job["page"])
     dims = find_dimensions(drawing, job.get("unit"))
+    if "ocr" not in job:         # OCR is slow, so once per upload
+        try:
+            job["ocr"] = ocr_missing(job["path"], job["page"], drawing, dims, job.get("unit") or "mm")
+            job["ocr_note"] = None
+        except Exception as e:    # missing or failing Tesseract must not stop the upload
+            job["ocr"] = []
+            job["ocr_note"] = Note("ocr_missing", "Numbers drawn as shapes could not be read "
+                                   f"({type(e).__name__}). Is Tesseract installed?")
+    if job["ocr_note"]:
+        drawing.notes.append(job["ocr_note"])
+    dims = dims + [replace(d) for d in job["ocr"]]
     job.setdefault("unit", detect_unit([d.raw for d in dims]))
     for d in dims:
+        if d.source == "ocr":
+            d.value = parse_length(d.raw, job["unit"])
         if d.id in job["edits"]:
             d.raw, d.source = job["edits"][d.id], "user"
             d.value = parse_length(d.raw, job["unit"])
