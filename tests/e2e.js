@@ -101,6 +101,37 @@ const port = 8765;
     await page.click('#build');
     await page.waitForSelector('.room-label', { state: 'attached' });
     assert((await page.textContent('#report')).includes('Walls 7'), 'calibrated PDF walls');
+
+    // one sheet with two floors and an elevation: a view per floor, and the house cut through
+    const house = path.join(out, 'house.dxf');
+    execFileSync(py, ['-c', `import sys, pathlib; sys.path.insert(0,'tests'); from test_sheet import sheet, HOUSE; sheet(pathlib.Path(r'${out}'), HOUSE, 'house.dxf')`], { cwd: root });
+    await page.setInputFiles('#file', house);
+    await page.waitForSelector('#floor-list input[type=checkbox]');
+    assert.strictEqual(await page.$$eval('#floor-list input[type=checkbox]:checked', (e) => e.length), 3, 'three floors found');
+    await page.click('#build');
+    await page.waitForSelector('#floor-view', { state: 'visible' });
+    await page.waitForSelector('#section', { state: 'visible' });
+    assert.deepStrictEqual(await page.$$eval('#floor-view option', (e) => e.map((o) => o.textContent)),
+      ['Whole house', 'GROUND FLOOR PLAN', 'FIRST FLOOR PLAN', 'TERRACE PLAN']);
+    const picture = async (name) => {
+      const [file] = await Promise.all([page.waitForEvent('download'), page.click('#png')]);
+      await file.saveAs(path.join(out, name));
+      return fs.readFileSync(path.join(out, name));
+    };
+    const cut = await picture('house.png');
+    await page.fill('#section', '0');
+    assert(!(await picture('house-whole.png')).equals(cut), 'the section slider changes the picture');
+    await page.selectOption('#floor-view', '1');
+    await page.waitForSelector('#section', { state: 'hidden' });
+    assert((await page.textContent('#report')).includes('Walls 5'), 'one floor has its own report');
+
+    // separate files, one floor each
+    const two = ['home_floor1.dxf', 'home_floor2.dxf'].map((n) => { const f = path.join(out, n); fs.copyFileSync(dxf, f); return f; });
+    await page.setInputFiles('#file', two);
+    await page.waitForFunction(() => document.querySelectorAll('#floor-list input[type=checkbox]').length === 2);
+    await page.click('#build');
+    await page.waitForSelector('#section', { state: 'visible' });
+    assert.strictEqual(await page.$$eval('#floor-view option', (e) => e.length), 3);
     assert.deepStrictEqual(errors, []);
     console.log('e2e: PASS');
   } finally {

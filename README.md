@@ -29,6 +29,8 @@ Room outlines already in the drawing (a layer such as `AREA-ASSIGN`) are used as
 
 The 3D view has floors and furniture chosen from each room's use or name; they are placed by simple rules and are not in your drawing. **PNG**, **JPG** and **PDF** save the view as you have turned it.
 
+A sheet with several titled floor plans is split into floors; elevations and sections are left out. You can also upload one file for each floor, or shift-drag a plan and add it as a floor. With two or more floors you get a view per floor and a whole-house view you can cut open (**Section**) or pull apart (**Spread floors**). Floors are lined up by their walls; check that they sit correctly.
+
 4. Build 3D. Read the report: anything not understood is listed and highlighted, not guessed.
 
 ## Limits

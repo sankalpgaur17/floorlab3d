@@ -14,11 +14,12 @@ from .dims import detect_unit, find_dimensions, ocr_missing
 from .geometry3d import wall_boxes
 from .guess import guess_layers, guess_styles
 from .lengths import parse_length
-from .model import Heights, LayerMap, Note
+from .model import Heights, LayerMap, Note, Wall
 from .read_dxf import read_dxf
 from .read_pdf import read_pdf
 from .report import make_report
 from .scale import apply_scale, solve_scale
+from .sheet import align, find_floors, outline
 
 MAX_BYTES = 50 * 1024 * 1024
 MAX_JOBS = 20
@@ -101,6 +102,11 @@ def pdf_job(job_id):
         raise HTTPException(400, "This applies to PDF drawings only.")
     return job
 
+def floors_in(job, drawing, layers):
+    if is_pdf(job) or not drawing.units_per_metre:
+        return []
+    return find_floors(drawing, layers)
+
 @app.post("/api/jobs")
 def create_job(file: UploadFile, page: int = Form(0)):
     suffix = Path(file.filename or "").suffix.lower()
@@ -125,6 +131,7 @@ def create_job(file: UploadFile, page: int = Form(0)):
     return {"job_id": job_id, "kind": suffix[1:], "groups": drawing.groups, "guess": asdict(guess),
             "units_per_metre": drawing.units_per_metre, "notes": [asdict(n) for n in drawing.notes],
             "lines": linework(drawing), "display_upm": drawing.units_per_metre or 1,
+            "floors": floors_in(job, drawing, guess),
             **(pdf_state(job, drawing) if is_pdf(job) else {})}
 
 @app.post("/api/jobs/{job_id}/build")
@@ -166,6 +173,37 @@ def build_job(job_id: str, body: BuildIn):
             "report": make_report(drawing, building, heights),
             "lines": linework(source), "display_upm": drawing.units_per_metre,
             **state, "scale": scale}
+
+class FloorIn(BuildIn):
+    job_id: str
+    name: str = ""
+    level: int = 0
+    terrace: bool = False
+
+class HouseIn(BaseModel):
+    floors: list[FloorIn]
+
+@app.post("/api/house")
+def build_house(body: HouseIn):
+    """Build every floor, and say how far to shift each so that they sit on one another."""
+    if not 1 <= len(body.floors) <= 20:
+        raise HTTPException(400, "Choose between 1 and 20 floors.")
+    floors, below = [], None
+    for floor in sorted(body.floors, key=lambda f: f.level):
+        heights = floor.heights
+        if floor.terrace or "terrace" in floor.name.lower() or "roof" in floor.name.lower():
+            heights = HeightsIn(wall=1.0, door=1.0, sill=0.3, head=1.0)     # parapet, not a storey
+        request = BuildIn(layers=floor.layers, units_per_metre=floor.units_per_metre,
+                          heights=heights, area_upm=floor.area_upm)
+        result = build_job(floor.job_id, request)
+        walls = [Wall(**w) for w in result["building"]["walls"]]
+        ends = [tuple(p) for w in walls if not w.glazed for p in w.path]
+        shift = align(below, ends) if below else (0.0, 0.0)
+        if ends:
+            below = [(x + shift[0], y + shift[1]) for x, y in ends]
+        floors.append({**result, "name": floor.name, "level": floor.level, "offset": shift,
+                       "outline": outline(walls) if walls else []})
+    return {"floors": floors}
 
 class Correction(BaseModel):
     raw: str

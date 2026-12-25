@@ -1,5 +1,5 @@
 // The check screen and the page controls. Everything shown comes from the server.
-import { renderView } from './view3d.js';
+import { renderView, renderHouse } from './view3d.js';
 
 const $ = (s) => document.querySelector(s);
 const svg = $('#check');
@@ -8,6 +8,9 @@ let area = null;
 let box = null;       // current viewBox [x, y, w, h], y already flipped
 let shown = null;     // what is on the check screen: lines, building, scale, dimensions
 let picking = null;   // points chosen so far while setting the scale
+let uploads = [];     // what the server said about each file
+let floors = [];      // {upload, name, level, area, terrace, use}
+let built = null;     // the last house built
 
 const el = (name, attrs = {}, text) => {
   const node = document.createElementNS('http://www.w3.org/2000/svg', name);
@@ -235,53 +238,162 @@ function layerPickers(groups, guess) {
 
 const chosen = (kind) => [...document.querySelectorAll(`input[data-kind="${kind}"]:checked`)].map((i) => i.value);
 
-$('#file').onchange = async (event) => {
-  const file = event.target.files[0];
-  if (!file) return;
-  const body = new FormData();
-  body.append('file', file);
-  $('#setup').hidden = true;
-  body.append('page', Math.max(0, Number($('#page').value || 1) - 1));
-  $('#entry').hidden = true;
-  picking = null;
-  const data = await call('/api/jobs', { method: 'POST', body });
-  if (!data) return;
+function listFloors() {
+  const list = $('#floor-list');
+  list.replaceChildren();
+  for (const floor of floors) {
+    const row = html('div', undefined, list);
+    const use = Object.assign(html('input', undefined, row), { type: 'checkbox', checked: floor.use });
+    use.onchange = () => { floor.use = use.checked; };
+    const level = Object.assign(html('input', undefined, row), { type: 'number', value: floor.level, title: 'Level' });
+    level.onchange = () => { floor.level = Math.round(Number(level.value)) || 0; };
+    html('span', floor.name, row).title = floor.name;
+  }
+  $('#floors').hidden = !floors.length;
+}
+
+// a level from a file name such as "floor2" or "ground"
+function levelOf(name, fallback) {
+  if (/ground|stilt/i.test(name)) return 0;
+  const number = name.match(/(?:floor|level)[\s_-]*(\d+)/i);
+  return number ? Number(number[1]) : fallback;
+}
+
+function floorsOf(all) {
+  if (all.length === 1) return all[0].floors.map((f) => ({ ...f, upload: 0, use: true }));
+  return all.flatMap((data, upload) => data.floors.length
+    ? data.floors.map((f) => ({ ...f, upload, use: true }))
+    : [{ upload, name: data.name, level: levelOf(data.name, upload), area: null, terrace: false, use: true }]);
+}
+
+function showUpload(data) {
   job = data;
+  shown = data;
+  fit(data.lines);
+  renderCheck(svg, data);
+}
+
+$('#file').onchange = async (event) => {
+  const files = [...event.target.files];
+  if (!files.length) return;
+  $('#setup').hidden = true;
+  $('#entry').hidden = true;
+  $('#floor-view').hidden = true;
+  picking = null;
   area = null;
+  built = null;
+  const all = [];
+  for (const file of files) {
+    const body = new FormData();
+    body.append('file', file);
+    body.append('page', Math.max(0, Number($('#page').value || 1) - 1));
+    const data = await call('/api/jobs', { method: 'POST', body });
+    if (!data) return;
+    all.push({ ...data, name: file.name });
+  }
+  if (all.length > 1 && all.some((d) => d.kind === 'pdf')) {
+    $('#error').textContent = 'Stacking several floors works with DXF and DWG files. Upload one PDF at a time.';
+    return;
+  }
+  uploads = all;
+  floors = floorsOf(all);
+  const data = all[0];
   $('#clear-area').hidden = true;
-  layerPickers(data.groups, data.guess);
+  $('#add-floor').hidden = true;
+  // one set of tick boxes for every file
+  const union = (values) => [...new Set(values.flat())];
+  layerPickers(union(all.map((d) => d.groups)), Object.fromEntries(
+    ['walls', 'doors', 'windows', 'rooms'].map((k) => [k, union(all.map((d) => d.guess[k] ?? []))])));
   const units = $('#units');
   units.value = [...units.options].find((o) => Math.abs(Number(o.value) - data.units_per_metre) < 1e-6)?.value ?? '';
   $('#setup').hidden = false;
-  shown = data;
   const isPdf = data.kind === 'pdf';
   $('#pdf-row').hidden = !isPdf;
   $('#units-row').hidden = isPdf;
+  listFloors();
+  showUpload(data);
   if (isPdf) { $('#unit').value = data.unit; scaleState(); }
-  fit(data.lines);
-  renderCheck(svg, data);
   renderView($('#view'), null);
-  $('#report').textContent = data.notes.map((n) => n.message).join(' ') || 'Check the layers, then press Build 3D.';
+  const found = floors.length ? `${floors.length} floor(s) found. ` : '';
+  $('#report').textContent = found + (data.notes.map((n) => n.message).join(' ') || 'Check the layers, then press Build 3D.');
 };
 
-$('#build').onclick = async () => {
-  const units = Number($('#units').value) || null;
-  const heights = Object.fromEntries(['wall', 'door', 'sill', 'head'].map((k) => [k, Number($(`#h-${k}`).value)]));
-  const data = await call(`/api/jobs/${job.job_id}/build`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ layers: { walls: chosen('walls'), doors: chosen('doors'), windows: chosen('windows'), rooms: chosen('rooms'), area },
-      units_per_metre: units, heights, area_upm: shown.display_upm }),
-  });
-  if (!data) return;
-  if (area && data.kind !== 'pdf' && shown.kind !== 'pdf') area = area.map((v) => v * shown.display_upm / data.display_upm);
-  shown = { ...shown, ...data };
-  fit(data.lines);
+const settings = () => ({
+  heights: Object.fromEntries(['wall', 'door', 'sill', 'head'].map((k) => [k, Number($(`#h-${k}`).value)])),
+  units_per_metre: Number($('#units').value) || null,
+});
+const layersFor = (data, where) => {
+  const of = (kind) => chosen(kind).filter((g) => data.groups.includes(g));
+  return { walls: of('walls'), doors: of('doors'), windows: of('windows'), rooms: of('rooms'), area: where };
+};
+
+function showFloor(data, result) {
+  job = data;
+  if (area && result.kind !== 'pdf' && data.kind !== 'pdf') area = area.map((v) => v * data.display_upm / result.display_upm);
+  shown = { ...data, ...result };
+  fit(result.lines);
   renderCheck(svg, shown);
   renderView($('#view'), shown);
-  renderReport(data.report, data.building);
+  renderReport(result.report, result.building);
+}
+
+function showChosen() {
+  const value = $('#floor-view').value;
+  if (value === 'house') {
+    renderHouse($('#view'), built, settings().heights.wall);
+    $('#report').textContent = 'Whole house. Use Section to cut it open and Spread floors to separate them. '
+      + 'Pick a floor above to see its report.';
+  } else {
+    const floor = built[Number(value)];
+    showFloor(uploads[floor.upload], floor);
+  }
+}
+$('#floor-view').onchange = showChosen;
+
+async function buildHouse(picked) {
+  const { heights, units_per_metre } = settings();
+  const order = [...picked].sort((a, b) => a.level - b.level);
+  $('#report').textContent = `Building ${order.length} floors…`;
+  const data = await post('/api/house', { floors: order.map((f) => ({
+    job_id: uploads[f.upload].job_id, name: f.name, level: f.level, terrace: f.terrace,
+    layers: layersFor(uploads[f.upload], f.area), units_per_metre, heights, area_upm: uploads[f.upload].display_upm })) });
+  if (!data) return;
+  built = data.floors.map((f, i) => ({ ...f, upload: order[i].upload }));
+  const select = $('#floor-view');
+  select.replaceChildren();
+  select.append(new Option('Whole house', 'house'), ...built.map((f, i) => new Option(f.name, i)));
+  select.hidden = false;
+  area = null;
+  showChosen();
+}
+
+$('#build').onclick = async () => {
+  const picked = floors.filter((f) => f.use);
+  if (picked.length > 1) return buildHouse(picked);
+  $('#floor-view').hidden = true;
+  const floor = picked[0];
+  const data = floor ? uploads[floor.upload] : job;
+  const { heights, units_per_metre } = settings();
+  const result = await post(`/api/jobs/${data.job_id}/build`, {
+    layers: layersFor(data, area ?? floor?.area ?? null), units_per_metre, heights, area_upm: data.display_upm });
+  if (result) showFloor(data, result);
 };
 
-$('#clear-area').onclick = () => { area = null; $('#clear-area').hidden = true; svg.querySelector('rect')?.remove(); };
+$('#add-floor').onclick = () => {
+  if (!area) return;
+  const level = floors.length ? Math.max(...floors.map((f) => f.level)) + 1 : 0;
+  floors.push({ upload: 0, name: `Floor ${level}`, level, area, terrace: false, use: true });
+  listFloors();
+  clearArea();
+};
+
+function clearArea() {
+  area = null;
+  $('#clear-area').hidden = true;
+  $('#add-floor').hidden = true;
+  svg.querySelector('rect')?.remove();
+}
+$('#clear-area').onclick = clearArea;
 
 // pan, zoom, and shift-drag to choose an area
 const toDrawing = (e) => new DOMPoint(e.clientX, e.clientY).matrixTransform(svg.getScreenCTM().inverse());
@@ -309,6 +421,7 @@ svg.addEventListener('pointermove', (e) => {
       rect.setAttribute(k, v);
     svg.append(rect);
     $('#clear-area').hidden = false;
+    $('#add-floor').hidden = shown.kind === 'pdf' || uploads.length > 1;
   } else {
     box[0] -= p.x - s.x;
     box[1] -= p.y - s.y;

@@ -5,9 +5,10 @@ import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
 import { furnish, roomKind } from './layout.js';
 import { floorMaterial, piece } from './decor.js';
 import { savePicture } from './save.js';
+import { SLAB, cutAway, floorHeights } from './stack.js';
 
 const $ = (s) => document.querySelector(s);
-let renderer, scene, camera, controls, sun, model = null, data = null, bounds = null;
+let renderer, scene, camera, controls, sun, model = null, bounds = null, house = null;
 
 // shorten walls to the cut height, so their tops stay solid
 function applyCut(height) {
@@ -79,7 +80,7 @@ function pick(event) {
   const ray = new THREE.Raycaster();
   ray.setFromCamera(new THREE.Vector2((event.clientX - rect.left) / rect.width * 2 - 1,
     1 - (event.clientY - rect.top) / rect.height * 2), camera);
-  const hit = ray.intersectObjects(model.children).find((h) => h.object.visible && h.object.userData.text);
+  const hit = ray.intersectObjects(model.children, true).find((h) => h.object.visible && h.object.userData.text);
   if (hit) showRoomInfo(hit.object.userData.text);
 }
 
@@ -87,7 +88,8 @@ function pick(event) {
 function place(top) {
   if (!bounds) return;
   const { box } = bounds;
-  const from = new THREE.Vector3(...(top ? [0, -0.001, 1] : [-0.4, -0.7, 0.8])).normalize();
+  // a house is seen from lower down, so that the cut rooms show under the slabs above
+  const from = new THREE.Vector3(...(top ? [0, -0.001, 1] : house ? [-0.2, -0.9, 0.45] : [-0.4, -0.7, 0.8])).normalize();
   const target = box.getCenter(new THREE.Vector3());
   let distance = bounds.span * 2;
   const corners = [0, 1, 2, 3, 4, 5, 6, 7].map((i) => new THREE.Vector3(
@@ -110,26 +112,22 @@ function place(top) {
   draw();
 }
 
-export function renderView(container, result) {
-  if (!renderer) start(container);
-  if (model) scene.remove(model);
-  for (const id of ['#png', '#jpg', '#pdf']) $(id).disabled = !result;
-  model = null;
-  data = result;
-  $('#labels').replaceChildren();
-  $('#info').hidden = true;
-  $('#export').disabled = !result;
-  if (!result) { draw(); return; }
-  model = new THREE.Group();
-  const materials = {
-    wall: new THREE.MeshStandardMaterial({ color: '#fbfaf8', roughness: 0.9 }),
-    glass: new THREE.MeshStandardMaterial({ color: '#7fc0e8', transparent: true, opacity: 0.45 }),
-  };
-  const shape = (points) => new THREE.Shape(points.map(([x, y]) => new THREE.Vector2(x, y)));
+const shape = (points) => new THREE.Shape(points.map(([x, y]) => new THREE.Vector2(x, y)));
+const prism = (points, depth, material) => new THREE.Mesh(new THREE.ExtrudeGeometry(shape(points), { depth, bevelEnabled: false }), material);
+const materials = {
+  wall: new THREE.MeshStandardMaterial({ color: '#fbfaf8', roughness: 0.9 }),
+  glass: new THREE.MeshStandardMaterial({ color: '#7fc0e8', transparent: true, opacity: 0.45 }),
+  slab: new THREE.MeshStandardMaterial({ color: '#d9d4ca', roughness: 0.9 }),
+};
+
+// one floor's walls, floors, furniture and drawing lines; nothing nearer than `line` is kept
+function makeFloor(result, { line = -Infinity, drawingLines = true } = {}) {
+  const group = new THREE.Group();
   const walls = new Map(result.building.walls.map((w) => [w.id, w]));
   for (const box of result.boxes) {
-    const mesh = new THREE.Mesh(new THREE.ExtrudeGeometry(shape(box.footprint),
-      { depth: box.z1 - box.z0, bevelEnabled: false }), materials[box.kind]);
+    const footprint = cutAway(box.footprint, line);
+    if (!footprint.length) continue;
+    const mesh = prism(footprint, box.z1 - box.z0, materials[box.kind]);
     mesh.position.z = box.z0;
     mesh.userData.box = box;
     mesh.receiveShadow = true;
@@ -137,7 +135,7 @@ export function renderView(container, result) {
     const w = walls.get(box.wall_id);
     const length = w.path.slice(1).reduce((s, p, i) => s + Math.hypot(p[0] - w.path[i][0], p[1] - w.path[i][1]), 0);
     mesh.userData.text = `Wall: ${length.toFixed(2)} m long, ${Math.round(w.thickness * 1000)} mm thick`;
-    model.add(mesh);
+    group.add(mesh);
   }
   // where each door is, so furniture leaves it clear
   const doors = result.building.openings.filter((o) => o.kind === 'door').map((o) => {
@@ -146,20 +144,15 @@ export function renderView(container, result) {
     return { x: a[0] + (b[0] - a[0]) * t, y: a[1] + (b[1] - a[1]) * t, width: o.width };
   });
   for (const room of result.building.rooms) {
-    const floor = new THREE.Mesh(new THREE.ShapeGeometry(shape(room.polygon)), floorMaterial(roomKind(room)));
+    const polygon = cutAway(room.polygon, line);
+    if (!polygon.length) continue;
+    const floor = new THREE.Mesh(new THREE.ShapeGeometry(shape(polygon)), floorMaterial(roomKind(room)));
     floor.receiveShadow = true;
     floor.userData.text = roomText(room);
-    model.add(floor);
-    for (const item of furnish(room, doors)) model.add(piece(item));
-    const xs = room.polygon.map((p) => p[0]), ys = room.polygon.map((p) => p[1]);
-    const label = document.createElement('button');
-    label.className = 'room-label';
-    label.textContent = room.name;
-    label.dataset.x = (Math.min(...xs) + Math.max(...xs)) / 2;
-    label.dataset.y = (Math.min(...ys) + Math.max(...ys)) / 2;
-    label.onclick = () => showRoomInfo(roomText(room));
-    $('#labels').append(label);
+    group.add(floor);
+    for (const item of furnish(room, doors)) if (item.y - Math.max(item.w, item.d) / 2 >= line) group.add(piece(item));
   }
+  if (!drawingLines) return group;
   const k = result.kind === 'pdf' ? result.scale : 1;
   const points = result.lines.flatMap((l) => l.points.slice(1).flatMap((p, i) => [l.points[i], p]))
     .map(([x, y]) => [x / k, y / k]);
@@ -170,32 +163,116 @@ export function renderView(container, result) {
   const near = [];
   for (let i = 0; i < points.length; i += 2) {
     const ends = points.slice(i, i + 2);
-    if (reach.isEmpty() || ends.every(([x, y]) => reach.containsPoint(new THREE.Vector2(x, y)))) near.push(...ends);
+    if (reach.isEmpty() || ends.every(([x, y]) => y >= line && reach.containsPoint(new THREE.Vector2(x, y)))) near.push(...ends);
   }
   const geometry = new THREE.BufferGeometry().setFromPoints(near.map(([x, y]) => new THREE.Vector3(x, y, -0.02)));
-  model.add(new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: '#9aa8b8' })));
-  scene.add(model);
-  const extent = new THREE.Box3().setFromObject(model);
-  const centre = extent.getCenter(new THREE.Vector3()), size = extent.getSize(new THREE.Vector3());
-  const span = Math.max(size.x, size.y, 4);
+  group.add(new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: '#9aa8b8' })));
+  return group;
+}
+
+const walledBox = (group) => {
+  const box = new THREE.Box3();
+  group.updateMatrixWorld(true);
+  group.traverse((o) => { if (o.userData.box) box.expandByObject(o); });
+  return box.isEmpty() ? box.setFromObject(group) : box;
+};
+
+// shadows, ground and camera for whatever is now in the model
+function light(box) {
+  const centre = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
+  const span = Math.max(size.x, size.y, size.z, 4);
   const ground = new THREE.Mesh(new THREE.PlaneGeometry(span * 3, span * 3), new THREE.ShadowMaterial({ opacity: 0.18 }));
-  ground.position.set(centre.x, centre.y, -0.05);
+  ground.position.set(centre.x, centre.y, Math.min(box.min.z, 0) - 0.05);
   ground.receiveShadow = true;
   model.add(ground);
-  sun.position.set(centre.x + span * 0.35, centre.y - span * 0.45, span * 0.7);
+  sun.position.set(centre.x + span * 0.35, centre.y - span * 0.45, box.max.z + span * 0.7);
   sun.target.position.set(centre.x, centre.y, 0);
-  Object.assign(sun.shadow.camera, { left: -span * 0.75, right: span * 0.75, top: span * 0.75, bottom: -span * 0.75, near: 0.1, far: span * 3 });
+  Object.assign(sun.shadow.camera, { left: -span * 0.75, right: span * 0.75, top: span * 0.75, bottom: -span * 0.75, near: 0.1, far: span * 4 });
   sun.shadow.camera.updateProjectionMatrix();
+  return span;
+}
+
+function clear(container) {
+  if (!renderer) start(container);
+  if (model) scene.remove(model);
+  model = null;
+  house = null;
+  $('#labels').replaceChildren();
+  $('#info').hidden = true;
+}
+
+const enable = (on) => { for (const id of ['#export', '#png', '#jpg', '#pdf']) $(id).disabled = !on; };
+
+export function renderView(container, result) {
+  clear(container);
+  enable(result);
+  $('#house-tools').hidden = true;
+  $('#cut-row').hidden = false;
+  if (!result) { draw(); return; }
+  model = makeFloor(result);
+  for (const room of result.building.rooms) {
+    const xs = room.polygon.map((p) => p[0]), ys = room.polygon.map((p) => p[1]);
+    const label = document.createElement('button');
+    label.className = 'room-label';
+    label.textContent = room.name;
+    label.dataset.x = (Math.min(...xs) + Math.max(...xs)) / 2;
+    label.dataset.y = (Math.min(...ys) + Math.max(...ys)) / 2;
+    label.onclick = () => showRoomInfo(roomText(room));
+    $('#labels').append(label);
+  }
+  scene.add(model);
+  const box = walledBox(model);        // frame the walls, not the drawing lines around them
+  bounds = { box, span: light(box) };
   const tallest = Math.max(...result.boxes.map((b) => b.z1), 0.3);
   const cut = Math.min(1.6, tallest);   // open at the top so the inside is visible
   Object.assign($('#cut'), { max: tallest.toFixed(1), value: cut.toFixed(1) });
   applyCut(cut);
-  // frame the walls, not the drawing lines around them
-  const walled = new THREE.Box3();
-  for (const mesh of model.children) if (mesh.userData.box) walled.expandByObject(mesh);
-  bounds = { box: walled.isEmpty() ? extent : walled, span };
   place(false);
 }
+
+// every floor stacked, with the front sliced away
+function buildHouse() {
+  if (model) scene.remove(model);
+  const { floors, wall } = house;
+  const ys = floors.flatMap((f) => f.outline.flat().map((p) => p[1] + f.offset[1]));
+  const front = Math.min(...ys), back = Math.max(...ys), share = Number($('#section').value);
+  const line = share > 0 ? front + (back - front) * share : -Infinity;
+  const heights = floorHeights(floors, wall, Number($('#spread').value));
+  model = new THREE.Group();
+  floors.forEach((floor, i) => {
+    const local = line - floor.offset[1];
+    const group = makeFloor(floor, { line: local, drawingLines: i === 0 });
+    for (const ring of floor.outline) {
+      const kept = cutAway(ring, local);
+      if (!kept.length) continue;
+      const slab = prism(kept, SLAB, materials.slab);
+      slab.position.z = -SLAB - 0.005;
+      slab.castShadow = slab.receiveShadow = true;
+      slab.userData.text = floor.name;
+      group.add(slab);
+    }
+    group.position.set(floor.offset[0], floor.offset[1], heights[i]);
+    model.add(group);
+  });
+  scene.add(model);
+  const box = new THREE.Box3();
+  for (const group of model.children) box.union(walledBox(group));
+  bounds = { box, span: light(box) };
+  draw();
+}
+
+export function renderHouse(container, floors, wall) {
+  clear(container);
+  enable(true);
+  $('#house-tools').hidden = false;
+  $('#cut-row').hidden = true;
+  house = { floors, wall };
+  buildHouse();
+  place(false);
+}
+
+$('#section').oninput = () => { if (house) buildHouse(); };
+$('#spread').oninput = () => { if (house) { buildHouse(); place(false); } };
 
 // names hide the model on large plans, so they are off until asked for
 $('#show-labels').onchange = (e) => { $('#labels').hidden = !e.target.checked; draw(); };
@@ -205,12 +282,14 @@ $('#cut').oninput = (e) => { applyCut(Number(e.target.value)); draw(); };
 $('#export').onclick = () => {
   const turned = new THREE.Group();
   turned.rotation.x = -Math.PI / 2;
-  for (const part of model.children) if ((part.isMesh && !part.material.isShadowMaterial) || part.isGroup) {
-    const copy = part.clone();
-    copy.visible = true;     // the file holds full-height walls, whatever the cut
-    if (part.userData.box) copy.scale.z = 1;
-    turned.add(copy);
-  }
+  const copy = model.clone(true);
+  const unwanted = [];
+  copy.traverse((o) => {
+    if (o.isLineSegments || o.material?.isShadowMaterial) unwanted.push(o);
+    else if (o.userData.box) { o.visible = true; o.scale.z = 1; }     // full-height walls, whatever the cut
+  });
+  for (const o of unwanted) o.removeFromParent();
+  turned.add(copy);
   turned.updateMatrixWorld(true);
   new GLTFExporter().parse(turned, (buffer) => {
     const link = document.createElement('a');
