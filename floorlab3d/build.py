@@ -4,7 +4,7 @@ from statistics import median
 from .lengths import parse_length
 from .model import Building, Drawing, LayerMap, Note
 from .openings import attach_openings
-from .rooms import find_rooms
+from .rooms import find_rooms, outlined_rooms
 from .walls import find_wall_pieces
 
 def build(drawing: Drawing, layers: LayerMap) -> Building:
@@ -13,8 +13,11 @@ def build(drawing: Drawing, layers: LayerMap) -> Building:
     pieces, notes = find_wall_pieces(drawing, layers)
     walls, openings, more = attach_openings(pieces, drawing, layers)
     notes += more
-    rooms, more = find_rooms(walls, [l for l in drawing.labels if parse_length(l.text) is None])
-    notes += more
+    labels = [l for l in drawing.labels if parse_length(l.text) is None]
+    rooms = outlined_rooms([ring for group, ring in drawing.outlines if group in layers.rooms], labels)
+    if not rooms:
+        rooms, more = find_rooms(walls, labels)
+        notes += more
     # judged on the linework: with wrong units no walls are found at all
     points = [p for s in drawing.segments if s.group in layers.walls for p in (s.a, s.b)]
     if points:

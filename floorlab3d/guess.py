@@ -21,4 +21,7 @@ def guess_styles(drawing: Drawing) -> LayerMap:
 def guess_layers(drawing: Drawing) -> LayerMap:
     def match(pattern):
         return [g for g in drawing.groups if g not in drawing.hidden and re.search(pattern, g, re.I)]
-    return LayerMap(match(r"wall"), match(r"door"), match(r"glaz|window|(^|[-_ ])win($|[-_ ])"))
+    outlined = [g for g, _ in drawing.outlines]
+    rooms = [g for g in match(r"area|room") if outlined.count(g) >= 2]
+    rooms = [max(rooms, key=outlined.count)] if rooms else []
+    return LayerMap(match(r"wall"), match(r"door"), match(r"glaz|window|(^|[-_ ])win($|[-_ ])"), rooms=rooms)

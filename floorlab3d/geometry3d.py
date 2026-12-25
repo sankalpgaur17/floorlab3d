@@ -44,7 +44,7 @@ def wall_boxes(building: Building, heights: Heights) -> list[dict]:
                          (q[0] - n[0], q[1] - n[1]), (p[0] - n[0], p[1] - n[1])]
             o = next((o for o in openings if o.offset < middle < o.offset + o.width), None)
             if o is None:
-                parts = [(0, heights.wall, "wall")]
+                parts = [(0, heights.wall, "glass" if wall.glazed else "wall")]
             elif o.kind == "door":
                 parts = [(heights.door, heights.wall, "wall")]
             else:

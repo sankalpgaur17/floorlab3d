@@ -25,6 +25,8 @@ DWG is converted to DXF by a separate program that you install: either [LibreDWG
 1. Upload a DXF, DWG or PDF.
 2. Check which layers (DXF) or line styles (PDF) hold walls, doors and windows.
 3. PDF only: click any highlighted dimension that was read wrongly. With no dimensions, set the scale from two points.
+Room outlines already in the drawing (a layer such as `AREA-ASSIGN`) are used as drawn, with their room numbers and uses. Long window-layer runs that sit in no wall become glass walls.
+
 4. Build 3D. Read the report: anything not understood is listed and highlighted, not guessed.
 
 ## Limits

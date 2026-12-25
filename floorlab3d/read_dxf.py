@@ -31,6 +31,7 @@ def bring_near_origin(d: Drawing, per_metre: float):
         b.bbox = (*move(b.bbox[:2]), *move(b.bbox[2:]))
     for l in d.labels:
         l.pos = move(l.pos)
+    d.outlines = [(g, [move(p) for p in ring]) for g, ring in d.outlines]
     for x in d.dimensions:
         x.p1, x.p2, x.text_pos = move(x.p1), move(x.p2), move(x.text_pos)
 
@@ -85,6 +86,10 @@ def read_dxf(path, units_per_metre: float | None = None) -> Drawing:
             d.arcs.append(arc)
             found.extend(arc.point(arc.start_deg + arc.sweep * i / 8) for i in range(9))
         elif kind in ("LWPOLYLINE", "POLYLINE", "MLINE"):
+            if kind == "LWPOLYLINE" and len(e) > 2:
+                ring = [pt(v) for v in ezpath.make_path(e).flattening(0.005 / k)]
+                if e.closed or math.dist(ring[0], ring[-1]) < 0.01:
+                    d.outlines.append((layer, ring))
             for child in e.virtual_entities():
                 add(child, layer, found, depth)
         elif kind == "INSERT":

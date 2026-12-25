@@ -48,7 +48,7 @@ export function renderCheck(svgEl, result) {
   };
   if (building) {
     for (const w of building.walls)
-      svgEl.append(el('polyline', { points: w.path.map(flip).join(' '), fill: 'none', stroke: '#44515f',
+      svgEl.append(el('polyline', { points: w.path.map(flip).join(' '), fill: 'none', stroke: w.glazed ? '#1d8fd1' : '#44515f',
         'stroke-width': w.thickness, 'stroke-linecap': 'square', opacity: 0.35, class: 'wall' }));
     for (const o of building.openings) {
       const wall = building.walls.find((w) => w.id === o.wall_id);
@@ -107,7 +107,7 @@ function renderReport(report, building) {
   div.replaceChildren();
   const figures = html('div', undefined, div);
   figures.className = 'figures';
-  for (const text of [`Walls ${report.walls}`, `Doors ${report.doors}`, `Windows ${report.windows}`,
+  for (const text of [`Walls ${report.walls}`, `Glass walls ${report.glass_walls}`, `Rooms ${building.rooms.length}`, `Doors ${report.doors}`, `Windows ${report.windows}`,
     `Largest wall offset ${(report.max_face_offset_m * 100).toFixed(1)} cm`,
     `Dimension mismatches ${report.dimension_mismatches.length}`, `Unused wall lines ${report.unused_lines}`]) {
     html('span', text, figures);
@@ -217,13 +217,13 @@ async function call(url, options) {
 function layerPickers(groups, guess) {
   const div = $('#layers');
   div.replaceChildren();
-  for (const [kind, title] of [['walls', 'Walls'], ['doors', 'Doors'], ['windows', 'Windows']]) {
+  for (const [kind, title] of [['walls', 'Walls'], ['doors', 'Doors'], ['windows', 'Windows'], ['rooms', 'Room outlines']]) {
     const set = html('fieldset', undefined, div);
     html('legend', title, set);
     for (const group of groups) {
       const label = html('label', undefined, set);
       const input = html('input', undefined, label);
-      Object.assign(input, { type: 'checkbox', value: group, checked: guess[kind].includes(group) });
+      Object.assign(input, { type: 'checkbox', value: group, checked: (guess[kind] ?? []).includes(group) });
       input.dataset.kind = kind;
       label.append(' ' + group);
       label.onmouseenter = () => svg.querySelectorAll('[data-group]').forEach((n) =>
@@ -269,7 +269,7 @@ $('#build').onclick = async () => {
   const heights = Object.fromEntries(['wall', 'door', 'sill', 'head'].map((k) => [k, Number($(`#h-${k}`).value)]));
   const data = await call(`/api/jobs/${job.job_id}/build`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ layers: { walls: chosen('walls'), doors: chosen('doors'), windows: chosen('windows'), area },
+    body: JSON.stringify({ layers: { walls: chosen('walls'), doors: chosen('doors'), windows: chosen('windows'), rooms: chosen('rooms'), area },
       units_per_metre: units, heights, area_upm: shown.display_upm }),
   });
   if (!data) return;

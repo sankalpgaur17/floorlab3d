@@ -9,6 +9,8 @@ def face_offset(drawing: Drawing, building: Building) -> float:
     arcs = {a.id: a for a in drawing.arcs}
     worst = 0.0
     for w in building.walls:
+        if w.glazed:          # its panes sit inside it by design
+            continue
         for i in w.source_ids:
             if s := segments.get(i):
                 if len(w.path) == 2:        # distance to the wall's line, ends included
@@ -29,7 +31,8 @@ def make_report(drawing: Drawing, building: Building, heights: Heights) -> dict:
         if d.value and abs(measured - d.value) > 0.01 * d.value:
             mismatches.append({"id": d.id, "written_m": round(d.value, 4), "drawn_m": round(measured, 4)})
     return {
-        "walls": len(building.walls),
+        "walls": sum(not w.glazed for w in building.walls),
+        "glass_walls": sum(w.glazed for w in building.walls),
         "doors": sum(o.kind == "door" for o in building.openings),
         "windows": sum(o.kind == "window" for o in building.openings),
         "max_face_offset_m": round(face_offset(drawing, building), 4),

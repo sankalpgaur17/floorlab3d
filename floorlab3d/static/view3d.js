@@ -60,7 +60,7 @@ export function showRoomInfo(text) {
   $('#info').hidden = false;
 }
 
-const roomText = (r) => `${r.name}: ${r.area_m2.toFixed(2)} m²`;
+const roomText = (r) => `${r.name}${r.use ? `, ${r.use}` : ''}: ${r.area_m2.toFixed(2)} m²`;
 
 function pick(event) {
   if (!model) return;
@@ -139,6 +139,8 @@ export function renderView(container, result) {
   place(false);
 }
 
+// names hide the model on large plans, so they are off until asked for
+$('#show-labels').onchange = (e) => { $('#labels').hidden = !e.target.checked; draw(); };
 $('#top').onclick = () => place(true);
 $('#orbit').onclick = () => place(false);
 $('#cut').oninput = (e) => { applyCut(Number(e.target.value)); draw(); };

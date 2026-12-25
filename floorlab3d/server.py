@@ -32,6 +32,7 @@ class Layers(BaseModel):
     doors: list[str]
     windows: list[str]
     area: tuple[float, float, float, float] | None = None
+    rooms: list[str] = []
 
 class HeightsIn(BaseModel):
     wall: float = 2.7

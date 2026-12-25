@@ -3,11 +3,13 @@ import math
 from dataclasses import dataclass
 from shapely.geometry import LineString
 from .model import Drawing, LayerMap, Note, Opening, Wall, opening_center
-from .walls import dot, inside
+from shapely.ops import unary_union
+from .walls import MAX_T, MIN_T, TOL, dot, inside, merged_lines
 
 SLACK = 0.05          # how far a symbol may sit off a wall face
 MAX_GAP = 4.0         # wider breaks are separate walls, not a gap worth reporting
 CORNER_REACH = 1.6    # widest door looked for between a wall end and a corner
+MIN_GLASS = 0.5       # shortest run read as a glass wall
 
 @dataclass
 class Symbol:
@@ -223,8 +225,40 @@ def attach_openings(pieces: list[Wall], drawing: Drawing, layers: LayerMap):
         wall, (s0, s1) = min(fits, key=lambda f: project(f[0], sym.hinge or sym.middle)[1])
         openings.append(Opening(f"o{len(openings)}", sym.kind, wall.id, s0, s1 - s0, sym.ids))
     openings = without_overlaps(openings)
+    glass, taken = glass_walls(drawing, layers, {i for o in openings for i in o.source_ids}, walls)
+    walls = walls + glass
+    # a symbol that turned out to be a glass wall is no longer unexplained
+    notes = [n for n in notes if not (n.code == "unattached_opening" and taken & set(n.source_ids))]
     notes += unread_door_parts(drawing, layers, walls, openings)
     return walls, openings, notes
+
+def glass_walls(drawing, layers, used, solid_walls):
+    """Long pairs of window-layer lines that sit in no wall: glazed partitions."""
+    loose = [s for s in drawing.segments if s.group in layers.windows and s.id not in used
+             and math.dist(s.a, s.b) > TOL and inside(layers.area, s.a)]
+    walls, taken = [], set()
+    # where a wall already stands, window lines are that window's frame
+    solid = unary_union([LineString(w.path).buffer(w.thickness / 2 + TOL, cap_style="flat") for w in solid_walls])
+    for lines in merged_lines(loose):
+        waiting = [l for l in lines if l.t1 - l.t0 >= MIN_GLASS]      # in order of offset
+        while waiting:
+            first, stack, rest = waiting[0], [waiting[0]], []
+            for line in waiting[1:]:
+                shared = min(first.t1, line.t1) - max(first.t0, line.t0)
+                near = line.off - first.off <= MAX_T + TOL
+                (stack if near and shared >= MIN_GLASS else rest).append(line)
+            waiting = rest
+            last = stack[-1]
+            lo, hi = max(first.t0, last.t0), min(first.t1, last.t1)
+            thickness = last.off - first.off
+            mid = (first.off + last.off) / 2
+            ends = [(first.u[0] * t + first.n[0] * mid, first.u[1] * t + first.n[1] * mid) for t in (lo, hi)]
+            run = LineString(ends)
+            if thickness >= MIN_T - TOL and run.intersection(solid).length < run.length / 2:
+                ids = [i for l in stack for i in l.ids]
+                walls.append(Wall(f"w{len(solid_walls) + len(walls)}", ends, thickness, ids, glazed=True))
+                taken |= set(ids)
+    return walls, taken
 
 def without_overlaps(openings):
     """A door drawn twice, or a pair of leaves in one gap, is one opening."""

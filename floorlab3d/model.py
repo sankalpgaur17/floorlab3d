@@ -51,6 +51,7 @@ class Drawing:
     notes: list[Note] = field(default_factory=list)
     marks: list[Point] = field(default_factory=list)   # arrow heads and other small fills
     skipped: list[tuple[str, str]] = field(default_factory=list)    # (object type, group) not read
+    outlines: list[tuple[str, list[Point]]] = field(default_factory=list)   # closed polylines: (group, points)
     missing: list[str] = field(default_factory=list)   # referenced drawings that are not in the file
     hidden: list[str] = field(default_factory=list)    # groups switched off or frozen in CAD
 
@@ -58,10 +59,12 @@ class Drawing:
 class LayerMap:
     walls: list[str]; doors: list[str]; windows: list[str]
     area: tuple[float, float, float, float] | None = None
+    rooms: list[str] = field(default_factory=list)   # groups holding room outlines
 
 @dataclass
 class Wall:
     id: str; path: list[Point]; thickness: float; source_ids: list[str] = field(default_factory=list)
+    glazed: bool = False      # a glass partition, floor to ceiling
 
     @property
     def length(self) -> float:
@@ -84,6 +87,7 @@ class Opening:
 @dataclass
 class Room:
     id: str; name: str; polygon: list[Point]; area_m2: float
+    use: str = ""
 
 @dataclass
 class Building:
