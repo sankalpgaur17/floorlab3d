@@ -123,7 +123,9 @@ export function renderView(container, result) {
     label.onclick = () => showRoomInfo(roomText(room));
     $('#labels').append(label);
   }
-  const points = result.lines.flatMap((l) => l.points.slice(1).flatMap((p, i) => [l.points[i], p]));
+  const k = result.kind === 'pdf' ? result.scale : 1;
+  const points = result.lines.flatMap((l) => l.points.slice(1).flatMap((p, i) => [l.points[i], p]))
+    .map(([x, y]) => [x / k, y / k]);
   const geometry = new THREE.BufferGeometry().setFromPoints(points.map(([x, y]) => new THREE.Vector3(x, y, 0.004)));
   model.add(new THREE.LineSegments(geometry, new THREE.LineBasicMaterial({ color: '#5b6b7c' })));
   scene.add(model);

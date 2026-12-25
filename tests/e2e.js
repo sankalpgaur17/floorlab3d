@@ -49,6 +49,47 @@ const port = 8765;
     await download.saveAs(glb);
     assert(fs.readFileSync(glb).slice(0, 4).toString() === 'glTF', 'valid glb');
     await page.screenshot({ path: path.join(out, 'screen.png') });
+
+    // PDF with one misread label: correct it on the drawing
+    const write = (name, args) => {
+      const file = path.join(out, name);
+      execFileSync(py, ['-c', `import sys; sys.path.insert(0,'tests'); from fixtures import write_pdf; write_pdf(r'${file}', ${args})`], { cwd: root });
+      return file;
+    };
+    await page.setInputFiles('#file', write('wrong.pdf', "labels={4:'4800'}"));
+    await page.waitForSelector('.dim.flagged');
+    assert.strictEqual(await page.textContent('.dim.flagged'), '4800');
+    assert(!(await page.isVisible('#units-row')), 'DXF units box hidden for PDF');
+    await page.click('.dim.flagged');
+    await page.fill('#entry-value', '4500');
+    await page.click('#entry-save');
+    await page.waitForSelector('.dim.flagged', { state: 'detached' });
+    assert((await page.textContent('#check')).includes('4500'));
+    await page.click('#build');
+    await page.waitForSelector('.room-label');
+    assert((await page.textContent('#report')).includes('Walls 7'), 'PDF walls');
+    await page.screenshot({ path: path.join(out, 'pdf.png') });
+
+    // PDF with no numbers: set the scale from two points
+    await page.setInputFiles('#file', write('blank.pdf', 'no_dimensions=True'));
+    await page.waitForSelector('#calibrate', { state: 'visible' });
+    await page.click('#build');
+    await page.waitForFunction(() => document.querySelector('#error').textContent.includes('scale'));
+    await page.click('#calibrate');
+    const nine = 9 * 72 / 25.4 * 1000 / 50;
+    for (const x of [170, 170 + nine]) {
+      const at = await page.evaluate(([x, y]) => {
+        const p = new DOMPoint(x, -y).matrixTransform(document.querySelector('#check').getScreenCTM());
+        return [p.x, p.y];
+      }, [x, 170]);
+      await page.mouse.click(at[0], at[1]);
+    }
+    await page.fill('#entry-value', '9000');
+    await page.click('#entry-save');
+    await page.waitForFunction(() => document.querySelector('#scale-state').textContent.includes('Scale set'));
+    await page.click('#build');
+    await page.waitForSelector('.room-label');
+    assert((await page.textContent('#report')).includes('Walls 7'), 'calibrated PDF walls');
     assert.deepStrictEqual(errors, []);
     console.log('e2e: PASS');
   } finally {
