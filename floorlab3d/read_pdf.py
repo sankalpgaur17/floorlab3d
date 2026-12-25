@@ -114,7 +114,10 @@ def read_pdf(path, page: int = 0) -> Drawing:
 
         for obj in objects:
             if not obj.get("stroke"):
-                continue                      # filled shapes (text outlines, hatching) are not linework
+                # filled shapes are not linework; small ones may be arrow heads
+                if obj["width"] <= 12 and obj["height"] <= 12:
+                    d.marks += [flip(p) for p in obj.get("pts", [])]
+                continue
             group = f"w{obj.get('linewidth') or 0:.2f} {_hex(obj.get('stroking_color'))}"
             groups.add(group)
             current = start = None

@@ -177,6 +177,9 @@ def find_wall_pieces(drawing: Drawing, layers: LayerMap) -> tuple[list[Wall], li
     faces = [s for s in segs if not is_cap(s, segs)]
     pieces, notes = straight_pieces(faces)
     extend_to_junctions(pieces)
+    for p in [p for p in pieces if p.length <= TOL]:     # a stub trimmed away entirely
+        notes.append(Note("unused_line", "A very short piece of wall could not be placed.", p.source_ids))
+        pieces.remove(p)
     curved, curve_notes = curved_pieces(arcs)
     pieces += curved
     for i, p in enumerate(pieces):

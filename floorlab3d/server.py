@@ -1,18 +1,24 @@
 """Local web server. The browser only draws what is computed here."""
+import math
 import tempfile
 import uuid
 from collections import OrderedDict
 from dataclasses import asdict
 from pathlib import Path
-from fastapi import FastAPI, HTTPException, UploadFile
+from typing import Literal
+from fastapi import FastAPI, Form, HTTPException, UploadFile
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 from .build import build
+from .dims import detect_unit, find_dimensions
 from .geometry3d import wall_boxes
-from .guess import guess_layers
+from .guess import guess_layers, guess_styles
+from .lengths import parse_length
 from .model import Heights, LayerMap
 from .read_dxf import read_dxf
+from .read_pdf import read_pdf
 from .report import make_report
+from .scale import apply_scale, solve_scale
 
 MAX_BYTES = 50 * 1024 * 1024
 MAX_JOBS = 20
@@ -49,23 +55,48 @@ def linework(drawing):
                "points": [a.point(a.start_deg + a.sweep * i / 16) for i in range(17)]} for a in drawing.arcs]
     return lines
 
+def is_pdf(job):
+    return job["path"].suffix == ".pdf"
+
 def load(job, units_per_metre=None):
-    return read_dxf(job["path"], units_per_metre)
+    """DXF comes back in metres; PDF in points, with its dimensions and corrections."""
+    if not is_pdf(job):
+        return read_dxf(job["path"], units_per_metre)
+    drawing = read_pdf(job["path"], job["page"])
+    dims = find_dimensions(drawing, job.get("unit"))
+    job.setdefault("unit", detect_unit([d.raw for d in dims]))
+    for d in dims:
+        if d.id in job["edits"]:
+            d.raw, d.source = job["edits"][d.id], "user"
+            d.value = parse_length(d.raw, job["unit"])
+    drawing.dimensions = dims
+    return drawing
+
+def pdf_state(job, drawing):
+    solved, flagged = solve_scale(drawing.dimensions)
+    return {"unit": job["unit"], "scale": job.get("calibrated") or solved, "flagged": flagged,
+            "dimensions": [asdict(d) for d in drawing.dimensions]}
+
+def pdf_job(job_id):
+    job = get_job(job_id)
+    if not is_pdf(job):
+        raise HTTPException(400, "This applies to PDF drawings only.")
+    return job
 
 @app.post("/api/jobs")
-async def create_job(file: UploadFile):
+async def create_job(file: UploadFile, page: int = Form(0)):
     suffix = Path(file.filename or "").suffix.lower()
     if suffix == ".dwg":
         raise HTTPException(400, "DWG is not supported. Export to DXF from your CAD program.")
-    if suffix != ".dxf":
-        raise HTTPException(400, "Upload a DXF file.")
+    if suffix not in (".dxf", ".pdf"):
+        raise HTTPException(400, "Upload a DXF or PDF file.")
     data = await file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise HTTPException(400, "The file is larger than 50 MB.")
     job_id = uuid.uuid4().hex
     path = Path(workdir.name) / (job_id + suffix)
     path.write_bytes(data)
-    job = {"path": path}
+    job = {"path": path, "page": page, "edits": {}}
     try:
         drawing = load(job)
     except ValueError as e:
@@ -74,9 +105,10 @@ async def create_job(file: UploadFile):
     jobs[job_id] = job
     while len(jobs) > MAX_JOBS:
         jobs.popitem(last=False)[1]["path"].unlink(missing_ok=True)
-    return {"job_id": job_id, "groups": drawing.groups, "guess": asdict(guess_layers(drawing)),
+    guess = guess_styles(drawing) if is_pdf(job) else guess_layers(drawing)
+    return {"job_id": job_id, "kind": suffix[1:], "groups": drawing.groups, "guess": asdict(guess),
             "units_per_metre": drawing.units_per_metre, "notes": [asdict(n) for n in drawing.notes],
-            "lines": linework(drawing)}
+            "lines": linework(drawing), **(pdf_state(job, drawing) if is_pdf(job) else {})}
 
 @app.post("/api/jobs/{job_id}/build")
 def build_job(job_id: str, body: BuildIn):
@@ -88,12 +120,61 @@ def build_job(job_id: str, body: BuildIn):
         raise HTTPException(400, "Units must be positive.")
     heights = Heights(**h.model_dump())
     try:
-        drawing = load(job, body.units_per_metre)
-        building = build(drawing, LayerMap(**body.layers.model_dump()))
+        source = drawing = load(job, body.units_per_metre)
+        layers = body.layers.model_dump()
+        state, scale = {}, 1.0
+        if is_pdf(job):
+            state = pdf_state(job, source)
+            scale = state["scale"]
+            if not scale:
+                raise ValueError("The scale is not known. Correct the dimensions, or pick two points "
+                                 "and type the length between them.")
+            drawing = apply_scale(source, scale)
+            if layers["area"]:        # drawn on screen, so in points
+                layers["area"] = tuple(v / scale for v in layers["area"])
+        building = build(drawing, LayerMap(**layers))
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
     return {"building": asdict(building), "boxes": wall_boxes(building, heights),
-            "report": make_report(drawing, building, heights), "lines": linework(drawing)}
+            "report": make_report(drawing, building, heights),
+            "lines": linework(source), **state, "scale": scale}
+
+class Correction(BaseModel):
+    raw: str
+
+class Unit(BaseModel):
+    unit: Literal["mm", "cm", "m", "ft"]
+
+class Calibration(BaseModel):
+    p1: tuple[float, float]
+    p2: tuple[float, float]
+    length_m: float
+
+@app.patch("/api/jobs/{job_id}/dimensions/{dim_id}")
+def correct_dimension(job_id: str, dim_id: str, body: Correction):
+    job = pdf_job(job_id)
+    if parse_length(body.raw, job["unit"]) in (None, 0):
+        raise HTTPException(400, f"'{body.raw}' is not a length.")
+    if dim_id not in {d.id for d in load(job).dimensions}:
+        raise HTTPException(404, "There is no such dimension.")
+    job["edits"][dim_id] = body.raw.strip()
+    job.pop("calibrated", None)
+    return pdf_state(job, load(job))
+
+@app.post("/api/jobs/{job_id}/unit")
+def set_unit(job_id: str, body: Unit):
+    job = pdf_job(job_id)
+    job["unit"] = body.unit
+    return pdf_state(job, load(job))
+
+@app.post("/api/jobs/{job_id}/calibrate")
+def calibrate(job_id: str, body: Calibration):
+    job = pdf_job(job_id)
+    distance = math.dist(body.p1, body.p2)
+    if not (body.length_m > 0 and distance > 1):
+        raise HTTPException(400, "Pick two different points and type a length above zero.")
+    job["calibrated"] = distance / body.length_m
+    return pdf_state(job, load(job))
 
 static = Path(__file__).parent / "static"
 static.mkdir(exist_ok=True)

@@ -49,6 +49,7 @@ class Drawing:
     units_per_metre: float | None = None
     groups: list[str] = field(default_factory=list)
     notes: list[Note] = field(default_factory=list)
+    marks: list[Point] = field(default_factory=list)   # arrow heads and other small fills
 
 @dataclass
 class LayerMap:
