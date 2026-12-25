@@ -20,3 +20,9 @@ def test_solid_part_is_full_height():
 def test_footprint_has_the_wall_thickness():
     box = wall_boxes(Building([Wall("w0", [(0, 0), (4, 0)], 0.2)], [], [], []), Heights())[0]
     assert sorted({round(p[1], 3) for p in box["footprint"]}) == [-0.1, 0.1]
+
+def test_outer_corner_is_filled():
+    walls = [Wall("w0", [(0, 0), (4, 0)], 0.2), Wall("w1", [(0, 0), (0, 3)], 0.2)]
+    boxes = wall_boxes(Building(walls, [], [], []), Heights())
+    from shapely.geometry import Point, Polygon
+    assert any(Polygon(b["footprint"]).contains(Point(-0.08, -0.08)) for b in boxes)
