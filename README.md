@@ -27,6 +27,8 @@ DWG is converted to DXF by a separate program that you install: either [LibreDWG
 3. PDF only: click any highlighted dimension that was read wrongly. With no dimensions, set the scale from two points.
 Room outlines already in the drawing (a layer such as `AREA-ASSIGN`) are used as drawn, with their room numbers and uses. Long window-layer runs that sit in no wall become glass walls.
 
+The 3D view has floors and furniture chosen from each room's use or name; they are placed by simple rules and are not in your drawing. **PNG**, **JPG** and **PDF** save the view as you have turned it.
+
 4. Build 3D. Read the report: anything not understood is listed and highlighted, not guessed.
 
 ## Limits

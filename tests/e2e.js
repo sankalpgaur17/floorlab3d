@@ -52,6 +52,15 @@ const port = 8765;
     assert(fs.readFileSync(glb).slice(0, 4).toString() === 'glTF', 'valid glb');
     await page.screenshot({ path: path.join(out, 'screen.png') });
 
+    for (const [button, magic] of [['#png', '89504e47'], ['#jpg', 'ffd8ff'], ['#pdf', '25504446']]) {
+      const [file] = await Promise.all([page.waitForEvent('download'), page.click(button)]);
+      const saved = path.join(out, `view-${button.slice(1)}.${button.slice(1)}`);
+      await file.saveAs(saved);
+      const bytes = fs.readFileSync(saved);
+      assert(bytes.toString('hex').startsWith(magic), `${button} saves the right kind of file`);
+      assert(bytes.length > 5000, `${button} file holds a picture`);
+    }
+
     // PDF with one misread label: correct it on the drawing
     const write = (name, args) => {
       const file = path.join(out, name);
