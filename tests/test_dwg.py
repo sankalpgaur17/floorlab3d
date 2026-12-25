@@ -67,3 +67,24 @@ def test_damaged_objects_are_reported_not_dropped_silently(monkeypatch, tmp_path
     d = in_memory(monkeypatch, tmp_path, fill)
     assert len(d.segments) == 1
     assert [n.code for n in d.notes] == ["unreadable_objects"] and "1 " in d.notes[0].message
+
+def test_broken_draw_order_table_is_removed(tmp_path, monkeypatch, make):
+    """LibreDWG can write a SORTENTSTABLE that no reader accepts."""
+    good = make()
+    text = good.read_text(encoding="utf-8")
+    broken = "  0\nSORTENTSTABLE\n  5\nFFFF\n100\nAcDbSortentsTable\n330\n1\n331\nAA\n331\nBB\n  0\nENDSEC\n"
+    head, _, tail = text.rpartition("  0\nENDSEC\n")        # the last section is OBJECTS
+    (tmp_path / "bad.dxf").write_text(head + broken + tail, encoding="utf-8")
+    fake_converter(tmp_path, monkeypatch, f'cp "{tmp_path}/bad.dxf" "$3"\n')
+    (tmp_path / "a.dwg").write_bytes(b"AC1027")
+    d = read_dxf(tmp_path / "a.dwg")
+    assert d.units_per_metre == 1000 and "A-WALL" in d.groups and d.blocks
+
+def test_every_layer_off_is_treated_as_a_converter_fault(tmp_path, monkeypatch, make):
+    doc = ezdxf.readfile(make())
+    for layer in doc.layers:
+        layer.off()
+    doc.saveas(tmp_path / "off.dxf")
+    fake_converter(tmp_path, monkeypatch, f'cp "{tmp_path}/off.dxf" "$3"\n')
+    (tmp_path / "a.dwg").write_bytes(b"AC1027")
+    assert read_dxf(tmp_path / "a.dwg").hidden == []

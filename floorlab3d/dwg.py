@@ -23,11 +23,29 @@ def find_converter() -> tuple[str, str] | None:
         return "ODA File Converter", ""
     return None
 
+def _without_draw_order(path: Path) -> Path:
+    """Remove SORTENTSTABLE records: they only order what is drawn, and LibreDWG can break them."""
+    out = path.with_name("repaired.dxf")
+    with open(path, "rb") as src, open(out, "wb") as dst:
+        dropping = False
+        while code := src.readline():
+            value = src.readline()
+            if code.strip() == b"0":
+                dropping = value.strip() == b"SORTENTSTABLE"
+            if not dropping:
+                dst.write(code + value)
+    return out
+
 def _load(path):
     try:
         return ezdxf.readfile(path)
     except ezdxf.DXFError:
-        return recover.readfile(path)[0]      # converters are not always tidy
+        pass
+    repaired = _without_draw_order(path)      # converters are not always tidy
+    try:
+        return ezdxf.readfile(repaired)
+    except ezdxf.DXFError:
+        return recover.readfile(repaired)[0]
 
 def read_dwg(path: Path, workdir: Path):
     """(ezdxf document, warning text)"""
@@ -48,7 +66,11 @@ def read_dwg(path: Path, workdir: Path):
             raise ValueError(failed)
         if run.returncode:
             warning += " The converter reported errors, so parts may be missing."
-        return _load(out), warning
+        doc = _load(out)
+        if all(layer.is_off() for layer in doc.layers):   # no real drawing hides everything
+            for layer in doc.layers:
+                layer.on()
+        return doc, warning
     except ValueError:
         raise
     except Exception as e:
