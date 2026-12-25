@@ -49,30 +49,36 @@ def _circle(points):
         start, end = end, start
     return centre, r, start, end
 
-def _labels(chars, height, nid):
-    upright, turned = [], []
+def _labels(chars, left, bottom, nid):
+    """Words in their own reading direction, whichever way up the page is."""
+    by_angle = {}
     for ch in chars:
-        (turned if ch["matrix"][1] > 0.5 else upright).append(ch)
+        a, b = ch["matrix"][0], ch["matrix"][1]
+        by_angle.setdefault(round(math.degrees(math.atan2(b, a)) / 90) % 4 * 90, []).append(ch)
     out = []
-    for group, angle in ((upright, 0.0), (turned, 90.0)):
-        if angle:   # read bottom to top
-            line, along = (lambda c: c["x0"]), (lambda c: (height - c["bottom"], height - c["top"]))
-        else:
-            line, along = (lambda c: c["bottom"]), (lambda c: (c["x0"], c["x1"]))
+    for angle, group in by_angle.items():
+        ux, uy = round(math.cos(math.radians(angle))), round(math.sin(math.radians(angle)))
+        items = []
+        for c in group:
+            x, y = (c["x0"] + c["x1"]) / 2 - left, bottom - (c["top"] + c["bottom"]) / 2
+            w, h = c["x1"] - c["x0"], c["bottom"] - c["top"]
+            items.append({"c": c, "x": x, "y": y, "w": w, "h": h, "along": x * ux + y * uy,
+                          "line": y * ux - x * uy, "len": w if ux else h, "size": h if ux else w})
         runs = []
-        for ch in sorted(group, key=lambda c: (round(line(c)), along(c)[0])):
+        for item in sorted(items, key=lambda i: (round(i["line"]), i["along"])):
             last = runs[-1][-1] if runs else None
-            if last and abs(line(ch) - line(last)) < 1 and along(ch)[0] - along(last)[1] < 0.6 * ch["size"]:
-                runs[-1].append(ch)
+            if last and abs(item["line"] - last["line"]) < 1 and \
+                    item["along"] - last["along"] - (item["len"] + last["len"]) / 2 < 0.6 * item["size"]:
+                runs[-1].append(item)
             else:
-                runs.append([ch])
+                runs.append([item])
         for run in runs:
-            text = "".join(c["text"] for c in run).strip()
+            text = "".join(i["c"]["text"] for i in run).strip()
             if not text:
                 continue
-            x = (min(c["x0"] for c in run) + max(c["x1"] for c in run)) / 2
-            y = height - (min(c["top"] for c in run) + max(c["bottom"] for c in run)) / 2
-            out.append(Label(nid("t"), text, (x, y), "text", run[0]["size"], angle))
+            x = (min(i["x"] - i["w"] / 2 for i in run) + max(i["x"] + i["w"] / 2 for i in run)) / 2
+            y = (min(i["y"] - i["h"] / 2 for i in run) + max(i["y"] + i["h"] / 2 for i in run)) / 2
+            out.append(Label(nid("t"), text, (x, y), "text", run[0]["size"], float(angle % 180)))
     return out
 
 def read_pdf(path, page: int = 0) -> Drawing:
@@ -85,7 +91,7 @@ def read_pdf(path, page: int = 0) -> Drawing:
         if not 0 <= page < pages:
             raise ValueError(f"The PDF has {pages} pages.")
         pg = pdf.pages[page]
-        height = pg.height
+        left, bottom = pg.bbox[0], pg.bbox[3]      # the visible page need not start at zero
         objects = pg.lines + pg.rects + pg.curves
         covered = sum(i["width"] * i["height"] for i in pg.images)
         if len(objects) < 50 and covered > 0.5 * pg.width * pg.height:
@@ -95,7 +101,7 @@ def read_pdf(path, page: int = 0) -> Drawing:
         ids = itertools.count()
         nid = lambda prefix: f"{prefix}{next(ids)}"
         groups = set()
-        flip = lambda p: (p[0], height - p[1])
+        flip = lambda p: (p[0] - left, bottom - p[1])
 
         def segment(a, b, group):
             if math.dist(a, b) > 0.01:
@@ -112,13 +118,24 @@ def read_pdf(path, page: int = 0) -> Drawing:
                 for a, b in zip(points, points[1:]):
                     segment(a, b, group)
 
+        curved_fills = 0
         for obj in objects:
-            if not obj.get("stroke"):
-                # filled shapes are not linework; small ones may be arrow heads
-                if obj["width"] <= 12 and obj["height"] <= 12:
-                    d.marks += [flip(p) for p in obj.get("pts", [])]
+            small = obj["width"] <= 12 and obj["height"] <= 12
+            if obj.get("stroke"):
+                group = f"w{obj.get('linewidth') or 0:.2f} {_hex(obj.get('stroking_color'))}"
+                if obj.get("dash") and obj["dash"][0]:
+                    group += " dashed"
+            elif small:                       # arrow heads and letters, not walls
+                d.marks += [flip(p) for p in obj.get("pts", [])]
                 continue
-            group = f"w{obj.get('linewidth') or 0:.2f} {_hex(obj.get('stroking_color'))}"
+            else:
+                colour = _hex(obj.get("non_stroking_color"))
+                if min(int(colour[i:i + 2], 16) for i in (1, 3, 5)) > 230:
+                    continue                  # white background
+                if any(command[0] in ("c", "v", "y") for command in obj["path"]):
+                    curved_fills += 1
+                    continue
+                group = f"fill {colour}"      # solid walls are often drawn this way
             groups.add(group)
             current = start = None
             run = []
@@ -145,7 +162,9 @@ def read_pdf(path, page: int = 0) -> Drawing:
                     current = start
             if run:
                 curve(run, group)
-        d.labels = _labels(pg.chars, height, nid)
+        d.labels = _labels(pg.chars, left, bottom, nid)
+        if curved_fills:
+            d.notes.append(Note("filled_skipped", f"{curved_fills} filled curved shape(s) were not read."))
         d.groups = sorted(groups)
         if pages > 1:
             d.notes.append(Note("more_pages", f"The PDF has {pages} pages. Only page {page + 1} was read."))

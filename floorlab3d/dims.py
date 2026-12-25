@@ -2,6 +2,8 @@
 import math
 import re
 import shlex
+from shapely import STRtree
+from shapely.geometry import LineString, Point
 from .lengths import parse_length
 from .model import Dimension, Drawing
 
@@ -31,18 +33,22 @@ def dimension_spans(drawing: Drawing) -> list[tuple]:
         (short if math.dist(s.a, s.b) <= MAX_TICK else long).append(s)
     centres = [((s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2, s) for s in short]
     spans = []
+    tree = STRtree([Point(x, y) for x, y, _ in centres]) if centres else None
+    marks_tree = STRtree([Point(p) for p in drawing.marks]) if drawing.marks else None
     for line in long:
         length = math.dist(line.a, line.b)
         angle = math.atan2(line.b[1] - line.a[1], line.b[0] - line.a[0])
+        shape = LineString([line.a, line.b])
         marks = []
-        for x, y, tick in centres:
+        near = tree.query(shape, predicate="dwithin", distance=0.6) if tree else []
+        for x, y, tick in (centres[i] for i in near):
             turn = math.atan2(tick.b[1] - tick.a[1], tick.b[0] - tick.a[0]) - angle
             if abs(math.sin(turn)) < 0.3:
                 continue
             t, off = _along(line.a, line.b, (x, y))
             if abs(off) <= 0.6 and -0.6 <= t <= length + 0.6:
                 marks.append(t)
-        for p in drawing.marks:
+        for p in (drawing.marks[i] for i in (marks_tree.query(shape, predicate="dwithin", distance=0.6) if marks_tree else [])):
             t, off = _along(line.a, line.b, p)
             if abs(off) <= 0.6 and (abs(t) <= 0.6 or abs(t - length) <= 0.6):
                 marks.append(t)

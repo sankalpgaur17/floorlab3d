@@ -43,6 +43,7 @@ class BuildIn(BaseModel):
     layers: Layers
     units_per_metre: float | None = None
     heights: HeightsIn = HeightsIn()
+    area_upm: float | None = None      # units of the drawing the area was chosen on
 
 def get_job(job_id):
     if job_id not in jobs:
@@ -53,6 +54,9 @@ def linework(drawing):
     lines = [{"id": s.id, "group": s.group, "points": [s.a, s.b]} for s in drawing.segments]
     lines += [{"id": a.id, "group": a.group,
                "points": [a.point(a.start_deg + a.sweep * i / 16) for i in range(17)]} for a in drawing.arcs]
+    for b in drawing.blocks:
+        x0, y0, x1, y1 = b.bbox
+        lines.append({"id": b.id, "group": b.group, "points": [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]})
     return lines
 
 def is_pdf(job):
@@ -97,11 +101,11 @@ def pdf_job(job_id):
     return job
 
 @app.post("/api/jobs")
-async def create_job(file: UploadFile, page: int = Form(0)):
+def create_job(file: UploadFile, page: int = Form(0)):
     suffix = Path(file.filename or "").suffix.lower()
     if suffix not in (".dxf", ".dwg", ".pdf"):
         raise HTTPException(400, "Upload a DXF, DWG or PDF file.")
-    data = await file.read(MAX_BYTES + 1)
+    data = file.file.read(MAX_BYTES + 1)
     if len(data) > MAX_BYTES:
         raise HTTPException(400, "The file is larger than 50 MB.")
     job_id = uuid.uuid4().hex
@@ -119,7 +123,8 @@ async def create_job(file: UploadFile, page: int = Form(0)):
     guess = guess_styles(drawing) if is_pdf(job) else guess_layers(drawing)
     return {"job_id": job_id, "kind": suffix[1:], "groups": drawing.groups, "guess": asdict(guess),
             "units_per_metre": drawing.units_per_metre, "notes": [asdict(n) for n in drawing.notes],
-            "lines": linework(drawing), **(pdf_state(job, drawing) if is_pdf(job) else {})}
+            "lines": linework(drawing), "display_upm": drawing.units_per_metre or 1,
+            **(pdf_state(job, drawing) if is_pdf(job) else {})}
 
 @app.post("/api/jobs/{job_id}/build")
 def build_job(job_id: str, body: BuildIn):
@@ -143,12 +148,23 @@ def build_job(job_id: str, body: BuildIn):
             drawing = apply_scale(source, scale)
             if layers["area"]:        # drawn on screen, so in points
                 layers["area"] = tuple(v / scale for v in layers["area"])
+        elif layers["area"] and body.area_upm and drawing.units_per_metre:
+            layers["area"] = tuple(v * body.area_upm / drawing.units_per_metre for v in layers["area"])
         building = build(drawing, LayerMap(**layers))
+        if is_pdf(job):
+            paper = 72 / 25.4 * 1000 / scale
+            if not 20 <= paper <= 1000:
+                building.notes.insert(0, Note("paper_scale", f"This scale would make the drawing 1:{paper:.0f}, "
+                                                             "which is unusual. Check the dimension units."))
+            if len(source.dimensions) == 1 and not job.get("calibrated"):
+                building.notes.insert(0, Note("single_dimension", "The scale rests on one dimension only. "
+                                                                  "Check that it was read correctly."))
     except ValueError as e:
         raise HTTPException(400, str(e)) from None
     return {"building": asdict(building), "boxes": wall_boxes(building, heights),
             "report": make_report(drawing, building, heights),
-            "lines": linework(source), **state, "scale": scale}
+            "lines": linework(source), "display_upm": drawing.units_per_metre,
+            **state, "scale": scale}
 
 class Correction(BaseModel):
     raw: str

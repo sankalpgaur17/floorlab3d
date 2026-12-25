@@ -1,7 +1,8 @@
 """Doors and windows, and joining the wall pieces either side of them."""
 import math
 from dataclasses import dataclass
-from .model import Drawing, LayerMap, Note, Opening, Wall
+from shapely.geometry import LineString
+from .model import Drawing, LayerMap, Note, Opening, Wall, opening_center
 from .walls import dot, inside
 
 SLACK = 0.05          # how far a symbol may sit off a wall face
@@ -24,6 +25,21 @@ class Symbol:
 def _within(box, p, m=0.01):
     return box[0] - m <= p[0] <= box[2] + m and box[1] - m <= p[1] <= box[3] + m
 
+def _same_window(s, o):
+    """Touching lines, or parallel lines lying alongside one another."""
+    a, b = LineString([s.a, s.b]), LineString([o.a, o.b])
+    gap = a.distance(b)
+    if gap <= 0.02:
+        return True
+    if gap > 0.25 or a.length < 1e-9 or b.length < 1e-9:
+        return False
+    u = ((s.b[0] - s.a[0]) / a.length, (s.b[1] - s.a[1]) / a.length)
+    v = ((o.b[0] - o.a[0]) / b.length, (o.b[1] - o.a[1]) / b.length)
+    if abs(u[0] * v[1] - u[1] * v[0]) > 0.05:
+        return False
+    lo, hi = sorted((dot((o.a[0] - s.a[0], o.a[1] - s.a[1]), u), dot((o.b[0] - s.a[0], o.b[1] - s.a[1]), u)))
+    return min(hi, a.length) - max(lo, 0) > 0.5 * min(a.length, b.length)
+
 def find_symbols(d: Drawing, layers: LayerMap) -> list[Symbol]:
     out, hinges = [], []
     for a in d.arcs:
@@ -37,19 +53,21 @@ def find_symbols(d: Drawing, layers: LayerMap) -> list[Symbol]:
             boxes.append(b.bbox)
         elif b.group in layers.doors and not any(_within(b.bbox, h) for h in hinges):
             out.append(Symbol("door", b.points, [b.id]))
-    clusters = []
+    clusters = []          # (symbol, its lines)
     for s in d.segments:
         if s.group not in layers.windows:
             continue
         if any(_within(box, s.a) and _within(box, s.b) for box in boxes):
             continue
-        near = [c for c in clusters if any(math.dist(p, q) <= 0.45 for p in (s.a, s.b) for q in c.points)]
-        merged = Symbol("window", [s.a, s.b], [s.id])
+        near = [c for c in clusters if any(_same_window(s, o) for o in c[1])]
+        merged, members = Symbol("window", [s.a, s.b], [s.id]), [s]
         for c in near:
-            merged.points += c.points
-            merged.ids += c.ids
+            merged.points += c[0].points
+            merged.ids += c[0].ids
+            members += c[1]
             clusters.remove(c)
-        clusters.append(merged)
+        clusters.append((merged, members))
+    clusters = [c[0] for c in clusters]
     out += clusters
     return [s for s in out if inside(layers.area, s.middle)]
 
@@ -157,7 +175,8 @@ def attach_openings(pieces: list[Wall], drawing: Drawing, layers: LayerMap):
         walls.append(current)
 
     # a door between a wall end and the corner it stops short of
-    for wall in [w for w in walls if len(w.path) == 2]:
+    loose_doors = any(s.kind == "door" and not s.used for s in symbols)
+    for wall in [w for w in walls if loose_doors and len(w.path) == 2]:
         for end in (0, 1):
             e, other = wall.path[end], wall.path[1 - end]
             u = ((e[0] - other[0]) / wall.length, (e[1] - other[1]) / wall.length)
@@ -203,4 +222,37 @@ def attach_openings(pieces: list[Wall], drawing: Drawing, layers: LayerMap):
             continue
         wall, (s0, s1) = min(fits, key=lambda f: project(f[0], sym.hinge or sym.middle)[1])
         openings.append(Opening(f"o{len(openings)}", sym.kind, wall.id, s0, s1 - s0, sym.ids))
+    openings = without_overlaps(openings)
+    notes += unread_door_parts(drawing, layers, walls, openings)
     return walls, openings, notes
+
+def without_overlaps(openings):
+    """A door drawn twice, or a pair of leaves in one gap, is one opening."""
+    kept = []
+    for o in sorted(openings, key=lambda o: (o.wall_id, o.offset, -o.width)):
+        last = kept[-1] if kept else None
+        if last and last.wall_id == o.wall_id and last.kind == o.kind and \
+                min(last.offset + last.width, o.offset + o.width) - o.offset > 0.5 * min(last.width, o.width):
+            last.width = max(last.offset + last.width, o.offset + o.width) - last.offset
+            last.source_ids += o.source_ids
+        else:
+            kept.append(o)
+    return kept
+
+def unread_door_parts(drawing, layers, walls, openings):
+    """Door-layer linework that ended up in no door."""
+    used = {i for o in openings for i in o.source_ids}
+    by_id = {w.id: w for w in walls}
+    doors = [(opening_center(by_id[o.wall_id], o), o.width) for o in openings if o.kind == "door"]
+    loose = [a.id for a in drawing.arcs if a.group in layers.doors and a.id not in used
+             and inside(layers.area, a.center)
+             and not any(math.dist(a.center, c) <= w for c, w in doors)]
+    for s in drawing.segments:
+        if s.group in layers.doors:
+            mid = ((s.a[0] + s.b[0]) / 2, (s.a[1] + s.b[1]) / 2)
+            if inside(layers.area, mid) and not any(math.dist(mid, c) <= w + 0.1 for c, w in doors):
+                loose.append(s.id)
+    if not loose:
+        return []
+    return [Note("unread_door", "Some door-layer lines were not read as a door (sliding, very small, very wide "
+                                "or unusual?).", loose)]

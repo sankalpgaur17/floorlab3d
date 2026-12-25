@@ -270,9 +270,10 @@ $('#build').onclick = async () => {
   const data = await call(`/api/jobs/${job.job_id}/build`, {
     method: 'POST', headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ layers: { walls: chosen('walls'), doors: chosen('doors'), windows: chosen('windows'), area },
-      units_per_metre: units, heights }),
+      units_per_metre: units, heights, area_upm: shown.display_upm }),
   });
   if (!data) return;
+  if (area && data.kind !== 'pdf' && shown.kind !== 'pdf') area = area.map((v) => v * shown.display_upm / data.display_upm);
   shown = { ...shown, ...data };
   fit(data.lines);
   renderCheck(svg, shown);

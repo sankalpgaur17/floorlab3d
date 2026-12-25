@@ -9,8 +9,30 @@ from .dwg import read_dwg
 from .lengths import parse_length
 from .model import Arc, Block, Dimension, Drawing, Label, Note, Segment
 
+# annotation and helpers: nothing in them can be a wall or an opening
+IGNORED = {"POINT", "ATTDEF", "ATTRIB", "VIEWPORT", "LEADER", "MULTILEADER", "XLINE", "RAY", "TOLERANCE"}
+
 # $INSUNITS code -> drawing units per metre
 UNITS = {1: 1 / 0.0254, 2: 1 / 0.3048, 4: 1000.0, 5: 100.0, 6: 1.0, 14: 10.0}
+
+def bring_near_origin(d: Drawing, per_metre: float):
+    """Survey coordinates are too large for the screen's arithmetic. Shift by a whole amount."""
+    points = [p for s in d.segments for p in (s.a, s.b)] + [a.center for a in d.arcs]
+    if not points or max(abs(v) for p in points for v in p) * per_metre <= 1e5:    # in drawing units
+        return
+    ox, oy = (math.floor(min(p[i] for p in points)) for i in (0, 1))
+    move = lambda p: (p[0] - ox, p[1] - oy)
+    for s in d.segments:
+        s.a, s.b = move(s.a), move(s.b)
+    for a in d.arcs:
+        a.center = move(a.center)
+    for b in d.blocks:
+        b.insert, b.points = move(b.insert), [move(p) for p in b.points]
+        b.bbox = (*move(b.bbox[:2]), *move(b.bbox[2:]))
+    for l in d.labels:
+        l.pos = move(l.pos)
+    for x in d.dimensions:
+        x.p1, x.p2, x.text_pos = move(x.p1), move(x.p2), move(x.text_pos)
 
 def read_dxf(path, units_per_metre: float | None = None) -> Drawing:
     path = Path(path)
@@ -62,10 +84,21 @@ def read_dxf(path, units_per_metre: float | None = None) -> Drawing:
             arc = Arc(nid("a"), pt(c), e.dxf.radius * k, start % 360, end % 360, layer)
             d.arcs.append(arc)
             found.extend(arc.point(arc.start_deg + arc.sweep * i / 8) for i in range(9))
-        elif kind in ("LWPOLYLINE", "POLYLINE"):
+        elif kind in ("LWPOLYLINE", "POLYLINE", "MLINE"):
             for child in e.virtual_entities():
                 add(child, layer, found, depth)
-        elif kind == "INSERT" and depth < 8:
+        elif kind == "INSERT":
+            block = doc.blocks.get(e.dxf.name)
+            if block is not None and (block.block.is_xref or block.block.is_xref_overlay):
+                d.missing.append(e.dxf.name)
+                return
+            if depth >= 8:
+                d.skipped.append(("block nested too deep", layer))
+                return
+            if e.mcount > 1:             # an array of blocks
+                for single in e.multi_insert():
+                    add(single, layer_in, found, depth + 1)
+                return
             inner: list = []
             for child in e.virtual_entities():
                 add(child, layer, inner, depth + 1)
@@ -83,6 +116,8 @@ def read_dxf(path, units_per_metre: float | None = None) -> Drawing:
             for a, b in zip(pts, pts[1:]):
                 d.segments.append(Segment(nid("s"), a, b, layer))
             found.extend(pts)
+        elif kind not in IGNORED:
+            d.skipped.append((kind, layer))
 
     def add_dimension(e):
         if e.dimtype not in (0, 1):   # linear and aligned only
@@ -113,4 +148,6 @@ def read_dxf(path, units_per_metre: float | None = None) -> Drawing:
         d.notes.append(Note("unreadable_objects", f"{len(unreadable)} object(s) in the file could not be read "
                                                   f"({', '.join(sorted(set(unreadable)))}). Check for gaps."))
     d.groups = sorted(groups)
+    d.hidden = [l.dxf.name for l in doc.layers if l.is_off() or l.is_frozen()]
+    bring_near_origin(d, upm or 1.0)
     return d

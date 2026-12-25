@@ -11,9 +11,11 @@ def face_offset(drawing: Drawing, building: Building) -> float:
     for w in building.walls:
         for i in w.source_ids:
             if s := segments.get(i):
-                for p in (s.a, s.b):
-                    along, off = project(w, p)
-                    if 0.01 < along < w.length - 0.01:
+                if len(w.path) == 2:        # distance to the wall's line, ends included
+                    a, b = w.path
+                    ux, uy = (b[0] - a[0]) / w.length, (b[1] - a[1]) / w.length
+                    for p in (s.a, s.b):
+                        off = abs(ux * (p[1] - a[1]) - uy * (p[0] - a[0]))
                         worst = max(worst, abs(off - w.thickness / 2))
             elif a := arcs.get(i):
                 off = project(w, a.point(a.start_deg + a.sweep / 2))[1]

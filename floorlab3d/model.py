@@ -50,6 +50,9 @@ class Drawing:
     groups: list[str] = field(default_factory=list)
     notes: list[Note] = field(default_factory=list)
     marks: list[Point] = field(default_factory=list)   # arrow heads and other small fills
+    skipped: list[tuple[str, str]] = field(default_factory=list)    # (object type, group) not read
+    missing: list[str] = field(default_factory=list)   # referenced drawings that are not in the file
+    hidden: list[str] = field(default_factory=list)    # groups switched off or frozen in CAD
 
 @dataclass
 class LayerMap:
